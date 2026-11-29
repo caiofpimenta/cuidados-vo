@@ -3,11 +3,11 @@ importScripts("firebase-config.js");
 importScripts("https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js");
 importScripts("https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging-compat.js");
 
-const VERSAO = "v4";
+const VERSAO = "v5";
 const CACHE = "cuidados-" + VERSAO;
 const ARQUIVOS = [
   "./", "index.html", "style.css", "firebase-config.js", "manifest.webmanifest",
-  "js/app.js", "js/fb.js", "js/util.js", "js/relatorio.js", "js/importar.js", "js/estoque.js",
+  "js/app.js", "js/fb.js", "js/util.js", "js/relatorio.js", "js/importar.js", "js/estoque.js", "js/leitor.js",
   "icons/icon-192.png", "icons/icon-512.png", "icons/apple-touch-icon.png"
 ];
 
@@ -35,7 +35,7 @@ self.addEventListener("fetch", e => {
         return res;
       }).catch(() => caches.match(req).then(r => r || caches.match("index.html")))
     );
-  } else if (["www.gstatic.com", "fonts.googleapis.com", "fonts.gstatic.com", "cdnjs.cloudflare.com"].includes(url.hostname)) {
+  } else if (["www.gstatic.com", "fonts.googleapis.com", "fonts.gstatic.com", "cdnjs.cloudflare.com", "cdn.jsdelivr.net"].includes(url.hostname)) {
     // Bibliotecas e fontes: usa o cache e atualiza em segundo plano.
     e.respondWith(
       caches.match(req).then(r => {

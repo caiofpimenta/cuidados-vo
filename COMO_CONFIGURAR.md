@@ -145,6 +145,14 @@ Aba **Estoque**. Mostra quanto ainda tem em casa, para quantos dias dá e quando
 - **Relatório:** o conteúdo aparece na tela para o período escolhido. **Baixar PDF** e **Planilha** são opcionais.
 - A versão instalada aparece no fim de **seu nome no topo** > Ajustes. Para atualizar, feche o app e abra de novo.
 
+## Marcar pela aba Remédios e código de barras (versão 5)
+
+- **Aba Remédios:** toque no horário do remédio para marcar que foi dado. O primeiro toque pede confirmação e o segundo registra; na insulina abre a aplicação. A tela Hoje continua funcionando como antes.
+- **Código de barras:** aba **Estoque** > **Ler código de barras**. Na primeira vez de cada código, escolha de que item ele é (ou crie um item novo) e informe quantas unidades vêm na embalagem. Depois o app reconhece sozinho e só pergunta quantas embalagens chegaram.
+- O código de barras não traz o nome do produto: a ligação é feita uma vez por vocês. Remédio novo precisa ser cadastrado antes, na aba Remédios.
+- A câmera precisa de permissão. Se não abrir, use **Ler de uma foto** ou digite os números.
+- Exige a regra `barcodes` do `firestore.rules` publicada. Sem ela, o botão não aparece.
+
 ## 11. Pontos de atenção
 
 - **Atraso dos avisos:** o agendador do GitHub roda "a cada 5 minutos", mas costuma atrasar de 5 a 15 minutos, e às vezes mais. O aviso de remédio atrasado é reenviado 30 minutos depois, se ainda não houver registro.
@@ -163,6 +171,7 @@ Abra <http://localhost:5173/__mock> para ver o app com dados de exemplo em memó
 
 ```powershell
 node tools/teste-estoque.mjs
+node tools/teste-leitor.mjs
 cd lembretes
 node teste.mjs
 ```

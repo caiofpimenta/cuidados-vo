@@ -16,7 +16,7 @@ const S = {
   view: "auth", authMode: "entrar", authMsg: "",
   uid: null, name: "", isAdmin: false,
   cfg: { patientName: "Maria José Pimenta", tz: "" },
-  caregivers: {}, meds: [], entries: [], supplies: [], log: [], unsubs: [], busyEst: false,
+  caregivers: {}, meds: [], entries: [], supplies: [], log: [], codigos: {}, leitorOk: false, unsubs: [], busyEst: false,
   tab: "hoje", hist: "med", range: 3, fim: "", ponto: null, rolagem: {}, mapaPts: {}, more: 60,
   base0: 0, olderIni: 0, older: [], semMais: false, carregandoAntigos: false,
   confirm: null, confirmT: null,
@@ -178,7 +178,7 @@ async function enviarAuth() {
 function pararDados() {
   S.unsubs.forEach(u => { try { u(); } catch (e) { /* segue */ } });
   S.unsubs = [];
-  S.caregivers = {}; S.meds = []; S.entries = []; S.supplies = []; S.log = []; S.relCache = null; S.ponto = null; S.err = null;
+  S.caregivers = {}; S.meds = []; S.entries = []; S.supplies = []; S.log = []; S.codigos = {}; S.leitorOk = false; S.relCache = null; S.ponto = null; S.err = null;
 }
 
 async function entrar(user) {
@@ -235,6 +235,12 @@ function iniciarDados() {
   S.unsubs.push(onSnapshot(
     query(collection(db, "entries"), where("ts", ">=", Timestamp.fromMillis(S.base0)), orderBy("ts", "desc"), limit(2500)),
     s => { S.entries = s.docs.map(lerDoc); render(); }, falha));
+  // Códigos de barras já ligados a um item. O botão do leitor só aparece se o banco permitir esta parte
+  // (regras do Firestore atualizadas); um problema aqui não atrapalha o resto do app.
+  S.unsubs.push(onSnapshot(collection(db, "barcodes"), s => {
+    S.codigos = {}; s.docs.forEach(d => { S.codigos[d.id] = d.data(); });
+    if (!S.leitorOk) { S.leitorOk = true; render(); }
+  }, () => { S.leitorOk = false; render(); }));
   S.unsubs.push(onSnapshot(doc(db, "config", "app"), s => {
     if (s.exists()) S.cfg = Object.assign({}, S.cfg, s.data());
     render();
@@ -594,12 +600,39 @@ function duracaoMed(m) {
   const falta = Math.round((new Date(m.end + "T00:00") - new Date(hoje + "T00:00")) / DIA);
   return { t: "Até " + dm(new Date(m.end + "T00:00")) + (falta === 0 ? " (último dia)" : " · faltam " + falta + " dias"), c: "warn" };
 }
+/** Horário do cartão do remédio: um toque marca a dose daquele horário. */
+function botaoHora(s) {
+  const k = ' data-key="' + esc(s.key) + '"';
+  const dia = s.outroDia ? " " + s.outroDia : "";
+  const bt = (classe, act, texto, rotulo) => '<button type="button" class="hora ' + classe + '" data-act="' + act + '"' + k + ' aria-label="' + esc(rotulo) + '"><b>' + esc(s.time) + "</b><span>" + texto + "</span></button>";
+  if (s.st === "dado") return bt("dado", "dose-info", "✓ dado " + hm(new Date(s.given.ms)), s.time + dia + ": já dado");
+  const ins = ehInsulina(s.med);
+  if (!ins && S.confirm === s.key) {
+    const cedo = s.st === "futuro" && s.when.getTime() - Date.now() > CEDO;
+    return bt("confirma", "dose", cedo ? "cedo: confirmar?" : "confirmar?", "Confirmar a dose das " + s.time + dia);
+  }
+  const texto = (s.st === "atrasado" ? "atrasado" : s.st === "agora" ? "na hora" : "marcar") + dia;
+  return bt(s.st, ins ? "dose-ins" : "dose", texto, "Marcar a dose das " + s.time + dia);
+}
+function horariosDoCard(m) {
+  const hoje = dayStr(new Date());
+  const emUso = m.active !== false && (!m.start || m.start <= hoje) && (!m.end || m.end >= hoje);
+  if (m.mode === "glicemia") {
+    if (!emUso) return '<div class="small muted">Sem horário fixo: a dose é registrada a cada aplicação.</div>';
+    const doHoje = S.entries.filter(e => e.type === "dose" && e.medId === m.id && dayStr(new Date(e.ms)) === hoje).sort((a, b) => a.ms - b.ms);
+    return '<div class="small muted">Sem horário fixo. ' + (doHoje.length ? "Hoje: " + doHoje.map(e => hm(new Date(e.ms)) + " (" + esc(fmtNum(e.units)) + " UI)").join(", ") : "Nenhuma aplicação hoje.") + "</div>" +
+      '<div><button class="btn primary sm" data-act="dose-livre" data-id="' + esc(m.id) + '">Registrar aplicação</button></div>';
+  }
+  const slots = slotsDaHora().filter(s => s.med.id === m.id);
+  if (!slots.length) return '<div class="times">' + (m.times || []).map(t => '<span class="mono">' + esc(t) + "</span>").join("") + "</div>";
+  return '<div class="times">' + slots.map(botaoHora).join("") + "</div>";
+}
 function cardMed(m) {
   const du = duracaoMed(m);
   const tipoIns = m.insulinType && !m.name.toLowerCase().includes(m.insulinType.toLowerCase()) ? "Insulina " + m.insulinType + " · " : "";
   const sub = ehInsulina(m) ? tipoIns + textoDoseMed(m) : (m.dose || "");
   return '<article class="card med"><div class="hd"><div style="min-width:0"><b>' + esc(m.name) + '</b><div class="muted">' + esc(sub) + '</div></div><span class="chip ' + du.c + '">' + esc(du.t) + "</span></div>" +
-    (m.mode === "glicemia" ? '<div class="small muted">Sem horário fixo: a dose é registrada a cada aplicação.</div>' : '<div class="times">' + (m.times || []).map(t => '<span class="mono">' + esc(t) + "</span>").join("") + "</div>") +
+    horariosDoCard(m) +
     (m.note ? '<div class="small muted">' + esc(m.note) + "</div>" : "") +
     '<div class="small muted">Cadastrado por ' + esc(nomeDe(m.by)) + "</div>" +
     (S.isAdmin ? '<div><button class="btn sm" data-act="edit-med" data-id="' + esc(m.id) + '">Corrigir ou encerrar</button></div>' : "") + "</article>";
@@ -611,6 +644,7 @@ function viewMeds() {
   const velhos = ms.filter(m => !em.includes(m));
   let h = '<button class="btn primary" data-act="novo-med">Cadastrar remédio</button>';
   h += '<div class="sec-title"><h2>Em uso</h2><span class="small muted">' + em.length + "</span></div>";
+  if (em.some(m => m.mode !== "glicemia")) h += '<p class="hint">Toque no horário para marcar que o remédio foi dado.</p>';
   h += em.length ? em.map(cardMed).join("") : '<div class="card empty"><b>Nenhum remédio cadastrado</b>Informe nome, dose e horários. Todos os cuidadores passam a ver a lista e a receber o aviso na hora certa.</div>';
   if (velhos.length) h += '<div class="sec-title"><h2>Encerrados ou suspensos</h2></div>' + velhos.map(cardMed).join("");
   h += '<p class="hint">Depois de cadastrado, só o administrador corrige ou encerra um remédio.</p>';
@@ -667,6 +701,7 @@ function viewEstoque() {
   const sups = itens.filter(i => i.tipo === "sup").sort((a, b) => a.nome.localeCompare(b.nome));
   const semControle = S.meds.filter(m => !m.stockOn && m.active !== false && (!m.end || m.end >= hoje)).sort((a, b) => a.name.localeCompare(b.name));
   let h = '<div class="card"><h2>Estoque</h2><p class="muted small" style="margin:6px 0 0">Quanto ainda tem em casa e quando é hora de comprar. Os remédios descontam sozinhos a cada dose registrada; fraldas e outros itens você anota quando usa e quando chega mais.</p></div>';
+  if (S.leitorOk) h += '<button class="btn primary" data-act="est-ler"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6v12M6.5 6v12M9 6v12M13 6v12M15.5 6v12M18 6v12M21 6v12"/></svg>Ler código de barras</button>';
   h += '<div class="sec-title"><h2>Remédios</h2><span class="small muted">' + meds.length + "</span></div>";
   h += meds.length ? meds.map(cardEstoque).join("") : '<div class="card empty"><b>Nenhum remédio com estoque controlado</b>Toque em “Controlar” em um remédio abaixo e informe quanto tem em casa.</div>';
   if (semControle.length) {
@@ -709,14 +744,18 @@ function moverEstoque(it, tipo, qty, nota) {
 }
 const itemPorChave = k => itensEst().find(i => i.key === k);
 
-function sheetEntrada(it) {
-  const pacote = it.tipo === "med" ? "Caixas" : "Pacotes";
-  const campos = it.pack > 0
-    ? '<div class="fields"><label class="fld">' + pacote + '<span class="u">com ' + fmtNum(it.pack) + " cada</span><input class=\"big\" id=\"f-cx\" type=\"number\" inputmode=\"numeric\" min=\"0\" step=\"1\" autofocus></label>" +
+/** Entrada no estoque. Quando vem do código de barras, "opcoes" traz o código e o tamanho da embalagem. */
+function sheetEntrada(it, opcoes) {
+  const o = opcoes || {};
+  const pack = o.pack > 0 ? o.pack : it.pack;
+  const pacote = o.codigo ? "Embalagens" : it.tipo === "med" ? "Caixas" : "Pacotes";
+  const campos = pack > 0
+    ? '<div class="fields"><label class="fld">' + pacote + '<span class="u">com ' + fmtNum(pack) + ' cada</span><input class="big" id="f-cx" type="number" inputmode="numeric" min="0" step="1"' + (o.codigo ? ' value="1"' : " autofocus") + "></label>" +
       '<label class="fld">Avulsas<span class="u">' + esc(it.unidade) + '</span><input class="big" id="f-av" type="number" inputmode="decimal" min="0"></label></div>'
     : '<label class="fld">Quantidade que chegou<span class="u">' + esc(it.unidade) + '</span><input class="big" id="f-av" type="number" inputmode="decimal" min="0" autofocus></label>';
   openSheet("<h2>Chegou mais</h2>" +
-    '<p class="muted" style="margin:0">' + esc(it.nome) + " · agora tem " + esc(qtdTxt(it, Math.max(0, it.qty))) + "</p>" + campos +
+    '<p class="muted" style="margin:0">' + esc(it.nome) + " · agora tem " + esc(qtdTxt(it, Math.max(0, it.qty))) + "</p>" +
+    (o.codigo ? '<div class="notice info">Código ' + esc(o.codigo) + ' reconhecido. <button class="linkbtn" type="button" id="b-relink" style="padding:0;min-height:0">Não é este item</button></div>' : "") + campos +
     (it.raw.kind === "insulina" ? '<p class="hint">Em unidades (UI): um refil de caneta tem 300 UI e um frasco de 10 mL tem 1000 UI.</p>' : "") +
     '<div class="stamp" id="tot"></div>' +
     '<label class="fld">Observação (opcional)<input id="f-note" type="text" maxlength="100" placeholder="Ex.: comprado na farmácia"></label>' +
@@ -724,15 +763,156 @@ function sheetEntrada(it) {
     '<div class="btns"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="save">Registrar</button></div>');
   const total = () => {
     const cx = $("#f-cx") ? numVal("f-cx") : 0, av = numVal("f-av");
-    return (isNaN(cx) ? 0 : cx) * (it.pack || 0) + (isNaN(av) ? 0 : av);
+    return (isNaN(cx) ? 0 : cx) * (pack || 0) + (isNaN(av) ? 0 : av);
   };
   const mostrar = () => { const el = $("#tot"); if (!el) return; const t = total(); el.textContent = t > 0 ? "Vai entrar " + qtdTxt(it, t) + ". Ficará com " + qtdTxt(it, Math.max(0, it.qty) + t) + "." : "Informe quanto chegou."; };
   $("#panel").oninput = mostrar; mostrar();
+  if ($("#b-relink")) $("#b-relink").onclick = () => sheetCodigoNovo(o.codigo, it.key);
   $("#save").onclick = () => {
     const t = total();
     if (!(t > 0)) return setErr("Informe quanto chegou.");
     if (t > 100000) return setErr("Confira a quantidade.");
     guardado(() => moverEstoque(it, "entrada", Math.round(t * 100) / 100, $("#f-note").value.trim()), "Entrada registrada");
+  };
+}
+
+/* ---------- código de barras ---------- */
+function sheetLeitor() {
+  let parar = null, fechado = false;
+  const aoEsconder = () => { if (document.hidden) closeSheet(); };
+  const encerrar = () => {
+    fechado = true;
+    document.removeEventListener("visibilitychange", aoEsconder);
+    if (parar) { parar(); parar = null; }
+  };
+  openSheet("<h2>Ler código de barras</h2>" +
+    '<div class="camera"><video id="video" playsinline muted autoplay></video><div class="mira"></div></div>' +
+    '<p class="hint" id="cam-msg" role="status">Abrindo a câmera…</p>' +
+    '<button class="btn" type="button" id="b-foto">Ler de uma foto</button><input id="f-foto" type="file" accept="image/*" capture="environment" hidden>' +
+    '<div class="sect"><label class="fld">Ou digite os números<span class="u">os que aparecem embaixo das barras</span><input id="f-cod" type="text" inputmode="numeric" maxlength="20" autocomplete="off"></label><button class="btn" type="button" id="b-cod">Usar este número</button></div>' +
+    '<p class="err" id="f-err" role="alert"></p><button class="btn" data-close>Cancelar</button>', { onClose: encerrar });
+  document.addEventListener("visibilitychange", aoEsconder);
+  const video = $("#video");
+  const msg = t => { const el = $("#cam-msg"); if (el) el.textContent = t; };
+  const achou = codigo => { if (fechado) return; encerrar(); codigoLido(codigo); };
+  const modulo = import("./leitor.js");
+  modulo.then(async L => {
+    if (fechado) return;
+    const desligar = await L.iniciarLeitura(video, achou);
+    if (fechado) { desligar(); return; }
+    parar = desligar;
+    msg("Aponte a câmera para o código de barras, com as barras dentro do quadro.");
+  }).catch(e => {
+    if (fechado) return;
+    const cam = $(".camera"); if (cam) cam.hidden = true;
+    msg(e && e.name === "NotAllowedError"
+      ? "A câmera não foi liberada. Libere nas configurações do navegador ou do app, ou use uma foto ou os números."
+      : "Não foi possível abrir a câmera. Use uma foto ou digite os números.");
+  });
+  $("#b-foto").onclick = () => $("#f-foto").click();
+  $("#f-foto").onchange = async ev => {
+    const arq = ev.target.files && ev.target.files[0];
+    ev.target.value = "";
+    if (!arq) return;
+    setErr(""); msg("Lendo a foto…");
+    try {
+      const codigo = await (await modulo).lerFoto(arq);
+      if (codigo) return achou(codigo);
+      msg(""); setErr("Não consegui ler o código nesta foto. Chegue mais perto, com boa luz, ou digite os números.");
+    } catch (e) { msg(""); setErr("Não foi possível ler a foto. Verifique a internet ou digite os números."); }
+  };
+  $("#b-cod").onclick = async () => {
+    try {
+      const L = await modulo;
+      const codigo = L.normalizarCodigo($("#f-cod").value);
+      if (!L.codigoValido(codigo)) return setErr("Esse número não confere. Digite todos os algarismos que estão embaixo das barras.");
+      achou(codigo);
+    } catch (e) { setErr("Não foi possível abrir o leitor. Verifique a internet."); }
+  };
+}
+function codigoLido(codigo) {
+  const ligado = S.codigos[codigo];
+  const it = ligado && itemPorChave(ligado.item);
+  if (it) return sheetEntrada(it, { codigo, pack: ligado.pack });
+  sheetCodigoNovo(codigo);
+}
+/** Primeira leitura de um código (ou troca do item ligado a ele). */
+function sheetCodigoNovo(codigo, atual) {
+  const hoje = dayStr(new Date());
+  const itens = itensEst().sort((a, b) => a.nome.localeCompare(b.nome));
+  const semControle = S.meds.filter(m => !m.stockOn && m.active !== false && (!m.end || m.end >= hoje)).sort((a, b) => a.name.localeCompare(b.name));
+  const op = (v, t) => '<option value="' + esc(v) + '">' + esc(t) + "</option>";
+  openSheet("<h2>" + (atual ? "Trocar o item do código" : "Código novo") + "</h2>" +
+    '<p class="muted" style="margin:0">' + esc(codigo) + (atual ? "" : " ainda não está ligado a um item. Faça isso uma vez só: depois o app reconhece sozinho.") + "</p>" +
+    '<label class="fld">Este código é de<select id="f-alvo"><option value="">Escolha…</option>' + op("novo", "Um item novo (fraldas, tiras…)") +
+    (itens.length ? '<optgroup label="Já no estoque">' + itens.map(i => op(i.key, i.nome)).join("") + "</optgroup>" : "") +
+    (semControle.length ? '<optgroup label="Remédios ainda sem controle">' + semControle.map(m => op(EST.chaveMed(m.id), m.name)).join("") + "</optgroup>" : "") + "</select></label>" +
+    '<div id="w-novo" class="stack" style="gap:16px" hidden><label class="fld">Nome do item<span class="u">Ex.: Fraldas G, Tiras de glicemia</span><input id="f-name" type="text" maxlength="60"></label>' +
+    '<label class="fld">Unidade<span class="u">como contar: fraldas, tiras, caixas</span><input id="f-un" type="text" maxlength="20" value="unidades"></label></div>' +
+    '<div id="w-med" class="stack" style="gap:16px" hidden><label class="fld">Quanto já tinha em casa<span class="u">sem contar o que chegou agora</span><input id="f-tinha" type="number" inputmode="decimal" min="0" value="0"></label>' +
+    '<label class="fld" id="w-pd">Quanto sai a cada dose<span class="u">use 0,5 para meio comprimido</span><input id="f-pd" type="number" inputmode="decimal" min="0.1" step="0.5" value="1"></label></div>' +
+    '<div class="fields"><label class="fld">Vêm nesta embalagem<span class="u">unidades, comprimidos, ml…</span><input class="big" id="f-pk" type="number" inputmode="decimal" min="1"></label>' +
+    '<label class="fld">Chegaram<span class="u">embalagens (0 = só salvar o código)</span><input class="big" id="f-cx" type="number" inputmode="numeric" min="0" step="1" value="1"></label></div>' +
+    '<div class="stamp" id="tot"></div>' +
+    '<p class="hint">Remédio que não aparece na lista precisa ser cadastrado antes, na aba Remédios.</p>' +
+    '<p class="err" id="f-err" role="alert"></p>' +
+    '<div class="btns"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="save">Salvar</button></div>');
+  const remedioSem = v => semControle.find(m => EST.chaveMed(m.id) === v);
+  const mostrar = () => {
+    const el = $("#tot"); if (!el) return;
+    const t = (numVal("f-pk") || 0) * (numVal("f-cx") || 0);
+    el.textContent = t > 0 ? "Vai entrar: " + fmtNum(t) + "." : "Nada entra no estoque agora.";
+  };
+  $("#panel").oninput = mostrar; mostrar();
+  $("#f-alvo").onchange = () => {
+    const v = $("#f-alvo").value, m = remedioSem(v), it = itemPorChave(v);
+    $("#w-novo").hidden = v !== "novo";
+    $("#w-med").hidden = !m;
+    if (m) { $("#w-pd").hidden = ehInsulina(m); $("#f-pd").value = porDosePadrao(m); }
+    if (it && it.pack > 0 && !$("#f-pk").value) $("#f-pk").value = it.pack;
+    mostrar();
+  };
+  $("#save").onclick = () => {
+    const v = $("#f-alvo").value, pk = numVal("f-pk"), cx = numVal("f-cx");
+    if (!v) return setErr("Escolha de que item é este código.");
+    if (!(pk >= 1 && pk <= 100000)) return setErr("Informe quantas unidades vêm na embalagem.");
+    if (!(cx >= 0 && cx <= 1000)) return setErr("Informe quantas embalagens chegaram (pode ser zero).");
+    const total = Math.round(pk * cx * 100) / 100;
+    const b = writeBatch(db);
+    const marca = { stockAt: serverTimestamp(), stockBy: S.uid };
+    const anotar = (chave, tipo, qty, nota) => {
+      const l = { item: chave, type: tipo, qty, delta: qty, by: S.uid, ts: serverTimestamp() };
+      if (nota) l.note = nota;
+      b.set(doc(collection(db, "stockLog")), l);
+    };
+    let chave = v, nome = "";
+    const med = remedioSem(v), it = itemPorChave(v);
+    if (v === "novo") {
+      nome = $("#f-name").value.trim();
+      if (!nome) return setErr("Informe o nome do item.");
+      const ref = doc(collection(db, "supplies"));
+      chave = EST.chaveSup(ref.id);
+      b.set(ref, Object.assign({ name: nome, unit: $("#f-un").value.trim() || "unidades", pack: pk, perDay: 0, alertDays: 7, minQty: 0, stockQty: total, active: true, by: S.uid, createdAt: serverTimestamp() }, marca));
+      if (total > 0) anotar(chave, "entrada", total, "código de barras");
+    } else if (med) {
+      nome = med.name;
+      const tinha = numVal("f-tinha"), pd = numVal("f-pd");
+      if (!(tinha >= 0 && tinha <= 100000)) return setErr("Informe quanto já tinha em casa (pode ser zero).");
+      if (!ehInsulina(med) && !(pd > 0)) return setErr("Informe quanto sai a cada dose.");
+      const dados = Object.assign({ stockOn: true, stockQty: tinha + total, stockUnit: med.stockUnit || unidadePadrao(med), pack: pk, alertDays: med.alertDays || 7 }, marca);
+      if (!ehInsulina(med)) dados.perDose = pd;
+      b.update(doc(db, "meds", med.id), dados);
+      anotar(chave, "contagem", tinha, "início do controle");
+      if (total > 0) anotar(chave, "entrada", total, "código de barras");
+    } else if (it) {
+      nome = it.nome;
+      const dados = total > 0 ? Object.assign({ stockQty: increment(total) }, marca) : {};
+      if (!(it.pack > 0)) dados.pack = pk;
+      if (Object.keys(dados).length) b.update(doc(db, it.tipo === "med" ? "meds" : "supplies", it.id), dados);
+      if (total > 0) anotar(chave, "entrada", total, "código de barras");
+    } else return setErr("Esse item não está mais disponível. Escolha outro.");
+    b.set(doc(db, "barcodes", codigo), { item: chave, pack: pk, name: nome, by: S.uid, createdAt: serverTimestamp() });
+    guardado(() => b.commit(), total > 0 ? "Entrada registrada e código salvo" : "Código salvo");
   };
 }
 
@@ -1474,12 +1654,16 @@ document.addEventListener("click", ev => {
   }
   else if (act === "est-controlar") { const m = S.meds.find(x => x.id === a.dataset.id); if (m) sheetControleMed(m); }
   else if (act === "est-novo") sheetItem(null, a.dataset.preset || "");
+  else if (act === "est-ler") sheetLeitor();
   else if (act === "edit-med") { const m = S.meds.find(x => x.id === a.dataset.id); if (m) sheetMed(m); }
   else if (act === "dose-livre") { const m = S.meds.find(x => x.id === a.dataset.id); if (m) sheetInsulina(m, null); }
   else if (act === "dose-ins") {
     const s = acharSlot(a.dataset.key);
     if (s && !s.given) sheetInsulina(s.med, s.sched);
     else if (s) { toast("Já foi registrada por " + nomeDe(s.given.by)); render(); }
+  } else if (act === "dose-info") {
+    const s = acharSlot(a.dataset.key);
+    if (s && s.given) toast("Dado às " + hm(new Date(s.given.ms)) + " por " + nomeDe(s.given.by));
   } else if (act === "dose") {
     const key = a.dataset.key;
     if (S.confirm !== key) { S.confirm = key; render(); clearTimeout(S.confirmT); S.confirmT = setTimeout(() => { S.confirm = null; render(); }, 5000); return; }

@@ -138,6 +138,7 @@ store.set("meds/m3", { name: "Insulina Regular", kind: "insulina", insulinType: 
 store.set("meds/m4", { name: "Amoxicilina", kind: "comprimido", dose: "500 mg", mode: "fixo", times: ["08:00", "16:00"], start: "2026-11-15", end: hojeStr, active: true, by: "u3" });
 store.set("meds/m1", Object.assign(store.get("meds/m1"), { stockOn: true, stockQty: 11, stockUnit: "comprimidos", perDose: 1, pack: 30, alertDays: 7, stockAt: ts(agora - 2 * 86400000), stockBy: "u2" }));
 store.set("meds/m2", Object.assign(store.get("meds/m2"), { stockOn: true, stockQty: 640, stockUnit: "UI", pack: 300, alertDays: 10, stockAt: ts(agora - 5 * 86400000), stockBy: "u1" }));
+store.set("barcodes/7891000100103", { item: "sup:s1", pack: 36, name: "Fraldas G", by: "u2" });
 store.set("supplies/s1", { name: "Fraldas G", unit: "fraldas", stockQty: 14, pack: 36, alertDays: 7, minQty: 0, perDay: 0, active: true, by: "u2", stockAt: ts(agora - 86400000), stockBy: "u3" });
 store.set("supplies/s2", { name: "Fraldas noturnas", unit: "fraldas", stockQty: 40, pack: 24, alertDays: 7, minQty: 10, perDay: 1, active: true, by: "u2", stockAt: ts(agora - 3 * 86400000), stockBy: "u2" });
 for (let i = 1; i <= 8; i++) store.set("stockLog/l" + i, { item: "sup:s1", type: "saida", qty: 6, delta: -6, by: ["u2", "u3"][i % 2], ts: ts(agora - i * 86400000 - 3600000) });

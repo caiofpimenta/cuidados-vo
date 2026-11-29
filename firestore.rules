@@ -163,6 +163,19 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
+    // Códigos de barras: qual item do estoque cada código representa e quantas unidades vêm na embalagem.
+    match /barcodes/{code} {
+      allow read: if isMember();
+      allow create, update: if isMember()
+        && code.matches('^[0-9]{8,14}$')
+        && request.resource.data.by == request.auth.uid
+        && request.resource.data.item is string
+        && request.resource.data.pack is number
+        && request.resource.data.pack >= 1
+        && request.resource.data.pack <= 100000;
+      allow delete: if isAdmin();
+    }
+
     // Aparelhos que recebem notificação.
     match /tokens/{token} {
       allow read, delete: if isMember() && resource.data.uid == request.auth.uid;
