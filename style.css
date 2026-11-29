@@ -171,3 +171,42 @@ button{cursor:pointer}
 .stk .qty small{font-size:.95rem;font-weight:400;color:var(--muted);margin-left:6px}
 .btns.wrap{flex-wrap:wrap}
 .btns.wrap .btn{flex:1 1 auto}
+
+.slot .tm small{display:block;font-family:var(--font);font-weight:400;font-size:.72rem;color:var(--muted)}
+.periodo{display:flex;gap:8px;align-items:center}
+.periodo input{flex:1;min-width:0;min-height:44px;border:1px solid var(--line);border-radius:10px;padding:0 10px;background:var(--surface);text-align:center}
+.periodo-txt{font-size:.85rem;color:var(--muted);text-align:center;margin-top:-8px}
+.periodo-txt .linkbtn{padding:0;min-height:32px;font-size:.85rem}
+.plot{display:flex;align-items:flex-start;min-width:0}
+.plot .eixo{flex:none}
+.chartscroll{flex:1;min-width:0;padding-bottom:10px;overflow-x:auto;overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}
+.chart.det{width:auto;height:auto;max-width:none}
+.plot text.ax{fill:var(--muted);font-size:11px;font-family:var(--font)}
+.chart.det .vl{fill:var(--fg);font-size:12px;font-weight:700;font-family:var(--font);paint-order:stroke;stroke:var(--surface);stroke-width:3px;stroke-linejoin:round}
+.chart.det .hr{fill:var(--fg);font-size:11px;font-family:var(--mono)}
+.chart.det .dt{fill:var(--muted);font-size:11px;font-weight:700;font-family:var(--font)}
+.chart .dia{stroke:var(--muted);stroke-width:1;stroke-dasharray:3 3;opacity:.7}
+.chart .marca{fill:var(--accent-soft)}
+.chart .alvo{fill:transparent;cursor:pointer}
+.chart .alvo:focus-visible{stroke:var(--accent);stroke-width:3;outline:none}
+.chart .sel{stroke:var(--muted);stroke-width:1.5;stroke-dasharray:3 3}
+.chart.toque{cursor:pointer;touch-action:manipulation}
+.ponto{border:2px solid var(--accent);border-radius:12px;padding:12px;display:flex;flex-direction:column;gap:8px}
+.ponto .hd{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.ponto .hd>b::first-letter{text-transform:uppercase}
+.ponto .vals{display:flex;flex-wrap:wrap;gap:8px 22px}
+.ponto .v span{display:block;font-size:.75rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.ponto .v b{font-size:1.6rem;font-variant-numeric:tabular-nums}
+.ponto .v small{font-size:.8rem;font-weight:400;color:var(--muted)}
+.ponto .by{display:block}
+.resumo dl{margin:8px 0 0}
+.resumo dt{font-weight:700;margin-top:10px}
+.resumo dd{margin:2px 0 0;font-size:.92rem}
+.rolar{overflow-x:auto;background:var(--surface);border:1px solid var(--line);border-radius:14px}
+.tab{width:100%;border-collapse:collapse;font-size:.86rem}
+.tab th{text-align:left;font-size:.72rem;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);padding:10px 8px;border-bottom:1px solid var(--line)}
+.tab td{padding:8px;border-top:1px solid var(--line);vertical-align:top;font-variant-numeric:tabular-nums}
+.tab td.n{font-weight:700;font-size:1rem;white-space:nowrap}
+.tab td.det{color:var(--muted);font-size:.8rem;min-width:110px;overflow-wrap:anywhere}
+.row.um{grid-template-columns:1fr}
+.row .by strong{color:var(--fg)}

@@ -17,11 +17,11 @@ function carregar(src) {
 
 const inicioDoDia = d => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x; };
 
-function textoDose(m) {
+export function textoDose(m) {
   if (m.kind === "insulina") return m.mode === "glicemia" ? "Dose conforme a glicemia" : fmtNum(m.units) + " UI";
   return m.dose || "";
 }
-function textoDuracao(m) {
+export function textoDuracao(m) {
   if (m.active === false) return "Suspenso";
   if (!m.end) return "Contínuo";
   return "Até " + dmy(new Date(m.end + "T00:00"));
@@ -70,7 +70,36 @@ export function calcular({ entries, meds, from, to }) {
   };
 }
 
-function medsDoPeriodo(meds, from, to) {
+/** Linhas do resumo, iguais na tela e no PDF. */
+export function resumoLinhas(r) {
+  return [
+    ["Pressão arterial", r.pa.length
+      ? r.pa.length + " medições · média " + fmtNum(r.paMedia.sys, 0) + "/" + fmtNum(r.paMedia.dia, 0) +
+        " · maior " + r.paMax.sys + "/" + r.paMax.dia + " (" + dm(new Date(r.paMax.ms)) + ") · menor " + r.paMin.sys + "/" + r.paMin.dia + " (" + dm(new Date(r.paMin.ms)) + ") mmHg"
+      : "Nenhuma medição no período"],
+    ["Glicemia", r.gl.length
+      ? r.gl.length + " medições · média " + fmtNum(r.glMedia, 0) + " · menor " + r.glMin + " · maior " + r.glMax + " mg/dL"
+      : "Nenhuma medição no período"],
+    ["Insulina", r.insulina.length
+      ? r.insulina.length + " aplicações · total " + fmtNum(r.uiTotal) + " UI" + (r.uiPorDia != null ? " · média " + fmtNum(r.uiPorDia) + " UI por dia" : "")
+      : "Nenhuma aplicação no período"],
+    ["Remédios com horário", r.esperadasTotal
+      ? r.dadasTotal + " de " + r.esperadasTotal + " doses programadas registradas (" + Math.round(100 * r.dadasTotal / r.esperadasTotal) + "%)"
+      : "Sem horários programados no período"]
+  ];
+}
+
+export function nomeRemedio(m) {
+  return m.kind === "insulina" && m.insulinType && !m.name.toLowerCase().includes(m.insulinType.toLowerCase()) ? m.name + " (" + m.insulinType + ")" : m.name;
+}
+export const horariosRemedio = m => (m.mode === "glicemia" ? "Conforme a glicemia" : (m.times || []).join(", "));
+export function registrosRemedio(m, aderencia) {
+  const a = aderencia[m.id] || { esperadas: 0, dadas: 0, extras: 0 };
+  if (m.mode === "glicemia") return a.extras + " aplicações";
+  return a.dadas + " de " + a.esperadas + (a.extras ? " (+" + a.extras + " extras)" : "");
+}
+
+export function medsDoPeriodo(meds, from, to) {
   const f = dayStr(from), t = dayStr(to);
   return meds.filter(m => !(m.end && m.end < f) && !(m.start && m.start > t));
 }
@@ -140,20 +169,7 @@ export async function gerarPDF({ entries, meds, nomes, paciente, from, to }) {
   doc.text("Gerado em " + dmy(agoraD) + " às " + hm(agoraD), W - M, 66, { align: "right" });
   doc.setDrawColor(11, 110, 120); doc.setLineWidth(1); doc.line(M, 82, W - M, 82);
 
-  const linhasResumo = [];
-  linhasResumo.push(["Pressão arterial", r.pa.length
-    ? r.pa.length + " medições · média " + fmtNum(r.paMedia.sys, 0) + "/" + fmtNum(r.paMedia.dia, 0) +
-      " · maior " + r.paMax.sys + "/" + r.paMax.dia + " (" + dm(new Date(r.paMax.ms)) + ") · menor " + r.paMin.sys + "/" + r.paMin.dia + " (" + dm(new Date(r.paMin.ms)) + ") mmHg"
-    : "Nenhuma medição no período"]);
-  linhasResumo.push(["Glicemia", r.gl.length
-    ? r.gl.length + " medições · média " + fmtNum(r.glMedia, 0) + " · menor " + r.glMin + " · maior " + r.glMax + " mg/dL"
-    : "Nenhuma medição no período"]);
-  linhasResumo.push(["Insulina", r.insulina.length
-    ? r.insulina.length + " aplicações · total " + fmtNum(r.uiTotal) + " UI" + (r.uiPorDia != null ? " · média " + fmtNum(r.uiPorDia) + " UI por dia" : "")
-    : "Nenhuma aplicação no período"]);
-  linhasResumo.push(["Remédios com horário", r.esperadasTotal
-    ? r.dadasTotal + " de " + r.esperadasTotal + " doses programadas registradas (" + Math.round(100 * r.dadasTotal / r.esperadasTotal) + "%)"
-    : "Sem horários programados no período"]);
+  const linhasResumo = resumoLinhas(r);
 
   let y = 96;
   doc.autoTable({
@@ -210,14 +226,7 @@ export async function gerarPDF({ entries, meds, nomes, paciente, from, to }) {
   if (lista.length) {
     tabela(
       ["Remédio", "Dose", "Horários", "Duração", "Registros no período", "Observação"],
-      lista.map(m => {
-        const a = r.aderencia[m.id] || { esperadas: 0, dadas: 0, extras: 0 };
-        let reg;
-        if (m.mode === "glicemia") reg = a.extras + " aplicações";
-        else reg = a.dadas + " de " + a.esperadas + (a.extras ? " (+" + a.extras + " extras)" : "");
-        return [m.kind === "insulina" && m.insulinType && !m.name.toLowerCase().includes(m.insulinType.toLowerCase()) ? m.name + " (" + m.insulinType + ")" : m.name,
-          textoDose(m), m.mode === "glicemia" ? "Conforme a glicemia" : (m.times || []).join(", "), textoDuracao(m), reg, m.note || ""];
-      }),
+      lista.map(m => [nomeRemedio(m), textoDose(m), horariosRemedio(m), textoDuracao(m), registrosRemedio(m, r.aderencia), m.note || ""]),
       { 0: { cellWidth: 100 }, 1: { cellWidth: 70 }, 2: { cellWidth: 80 }, 3: { cellWidth: 62 }, 4: { cellWidth: 80 } }
     );
   } else {

@@ -138,6 +138,13 @@ Aba **Estoque**. Mostra quanto ainda tem em casa, para quantos dias dá e quando
 - Qualquer cuidador mexe no estoque. Só o administrador apaga itens e corrige ou apaga as movimentações. Se o administrador corrigir ou apagar uma dose já registrada, o estoque não é ajustado: use **Contei**.
 - Este recurso exige as regras do Firestore atualizadas (`meds`, `supplies` e `stockLog` no `firestore.rules`). Não há aviso por notificação de celular: o aviso de compra aparece dentro do app.
 
+## Doses, histórico e relatório (versão 4)
+
+- **Dose antes do horário:** o horário cadastrado é o ideal, mas o botão **Já dei** (ou **Aplicar**) fica liberado o dia todo. Fica registrada a hora em que a dose foi dada, e o aviso daquele horário não é mais enviado. Com mais de 1 h 30 de antecedência o app pede uma confirmação ("Ainda é cedo"). Os horários do começo de amanhã aparecem 2 horas antes, e os de ontem à noite sem registro continuam na tela por 4 horas.
+- **Histórico:** abre nos últimos **3 dias**, com o horário e o valor de cada aferição. Toque em um horário para ver os detalhes. Use **‹ Antes**, **Depois ›** ou a data para ver outros dias. Há também 7, 30, 90 dias e Tudo.
+- **Relatório:** o conteúdo aparece na tela para o período escolhido. **Baixar PDF** e **Planilha** são opcionais.
+- A versão instalada aparece no fim de **seu nome no topo** > Ajustes. Para atualizar, feche o app e abra de novo.
+
 ## 11. Pontos de atenção
 
 - **Atraso dos avisos:** o agendador do GitHub roda "a cada 5 minutos", mas costuma atrasar de 5 a 15 minutos, e às vezes mais. O aviso de remédio atrasado é reenviado 30 minutos depois, se ainda não houver registro.

@@ -8,6 +8,7 @@ export const dmy = d => dm(d) + "/" + d.getFullYear();
 export const dmHm = d => dm(d) + " às " + hm(d);
 export const longDay = d => new Intl.DateTimeFormat("pt-BR", { weekday: "long", day: "numeric", month: "long" }).format(d);
 export const shortDay = d => new Intl.DateTimeFormat("pt-BR", { weekday: "short", day: "numeric", month: "short" }).format(d);
+export const VERSAO_APP = "4";
 export const MIN = 60000;
 export const DIA = 86400000;
 

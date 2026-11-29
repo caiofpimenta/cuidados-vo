@@ -7,21 +7,22 @@ import {
 import {
   $, esc, p2, dayStr, hm, dm, dmy, dmHm, longDay, shortDay, MIN, DIA,
   MOMENTOS, LOCAIS, RODIZIO, INSULINAS, TIPOS, normUser, emailDe, fmtNum,
-  slotsDoDia, mapaDoses, ehIOS, emModoApp
+  slotsDoDia, mapaDoses, ehIOS, emModoApp, VERSAO_APP
 } from "./util.js";
 import * as EST from "./estoque.js";
+import * as REL from "./relatorio.js";
 
 const S = {
   view: "auth", authMode: "entrar", authMsg: "",
   uid: null, name: "", isAdmin: false,
   cfg: { patientName: "Maria José Pimenta", tz: "" },
   caregivers: {}, meds: [], entries: [], supplies: [], log: [], unsubs: [], busyEst: false,
-  tab: "hoje", hist: "med", range: 7, more: 60,
+  tab: "hoje", hist: "med", range: 3, fim: "", ponto: null, rolagem: {}, mapaPts: {}, more: 60,
   base0: 0, olderIni: 0, older: [], semMais: false, carregandoAntigos: false,
   confirm: null, confirmT: null,
   sig: "", lastMinute: "",
   err: null, authBusy: false, pushState: "default", msgOuvindo: false,
-  relDias: 15, relDe: "", relAte: "", relBusy: false, relMsg: "", relArq: null,
+  relDias: 15, relDe: "", relAte: "", relBusy: false, relMsg: "", relArq: null, relCache: null, relAberto: {},
   installEvt: null
 };
 
@@ -177,7 +178,7 @@ async function enviarAuth() {
 function pararDados() {
   S.unsubs.forEach(u => { try { u(); } catch (e) { /* segue */ } });
   S.unsubs = [];
-  S.caregivers = {}; S.meds = []; S.entries = []; S.supplies = []; S.log = []; S.err = null;
+  S.caregivers = {}; S.meds = []; S.entries = []; S.supplies = []; S.log = []; S.relCache = null; S.ponto = null; S.err = null;
 }
 
 async function entrar(user) {
@@ -258,10 +259,14 @@ async function carregarAntigos(ateMs) {
       return Object.assign({}, x, { id: d.id, ms: x.ts && x.ts.toMillis ? x.ts.toMillis() : 0 });
     });
     S.olderIni = ini;
-    if (!novos.length) S.semMais = true;
+    // Só o botão "Carregar mais antigo" conclui que acabou: ao pular para uma data, pode haver registros antes dela.
+    if (!novos.length && !ateMs) S.semMais = true;
     const ids = new Set(S.older.map(e => e.id));
     S.older = S.older.concat(novos.filter(e => !ids.has(e.id))).sort((a, b) => b.ms - a.ms);
-    toast(novos.length ? novos.length + " registros mais antigos carregados" : "Não há registros mais antigos");
+    if (novos.length) toast(novos.length + " registros mais antigos carregados");
+    else if (!ateMs) toast("Não há registros mais antigos");
+    // se a pessoa pulou para uma data ainda mais antiga enquanto carregava, busca o resto
+    setTimeout(() => { if (S.tab === "hist") garantirPeriodo(); }, 0);
   } catch (e) {
     toast("Não foi possível carregar o histórico antigo. Tente de novo.");
   }
@@ -286,7 +291,24 @@ function slotsComStatus(ds) {
     return Object.assign({}, s, { key: s.med.id + "|" + s.sched, given: g, st });
   });
 }
-const pendentes = () => slotsComStatus(dayStr(new Date())).filter(s => s.st === "agora" || s.st === "atrasado");
+const CEDO = 90 * MIN;            // acima disso antes do horário, o app só pede uma confirmação mais clara
+const ATRASO_ONTEM = 4 * 60 * MIN; // dose de ontem à noite continua visível por este tempo
+const ANTECIPA_AMANHA = 2 * 60 * MIN; // dose do começo de amanhã já aparece para ser registrada
+/** Horários da tela Hoje: os de hoje, os de ontem ainda sem registro e os de amanhã que estão chegando. */
+function slotsDaHora() {
+  const agora = Date.now();
+  const ontem = slotsComStatus(dayStr(new Date(agora - DIA))).filter(s => !s.given && agora - s.when.getTime() <= ATRASO_ONTEM).map(s => Object.assign(s, { outroDia: "ontem" }));
+  const amanha = slotsComStatus(dayStr(new Date(agora + DIA))).filter(s => s.when.getTime() - agora <= ANTECIPA_AMANHA).map(s => Object.assign(s, { outroDia: "amanhã" }));
+  return ontem.concat(slotsComStatus(dayStr(new Date())), amanha);
+}
+const acharSlot = key => slotsDaHora().find(s => s.key === key);
+const pendentes = () => slotsDaHora().filter(s => s.st === "agora" || s.st === "atrasado");
+function faltaTxt(quando) {
+  const m = Math.max(1, Math.round((quando.getTime() - Date.now()) / MIN));
+  if (m < 60) return "daqui a " + m + " min";
+  const h = Math.floor(m / 60), r = m % 60;
+  return "daqui a " + h + " h" + (r ? " " + r + " min" : "");
+}
 const ehInsulina = m => m.kind === "insulina";
 function textoDoseMed(m) {
   if (ehInsulina(m)) return m.mode === "glicemia" ? "dose conforme a glicemia" : fmtNum(m.units) + " UI";
@@ -310,25 +332,25 @@ function cardUltima() {
 }
 function botaoDose(s, grande) {
   const ins = ehInsulina(s.med);
+  const futuro = s.st === "futuro";
+  const cedo = futuro && s.when.getTime() - Date.now() > CEDO;
   const ask = !ins && S.confirm === s.key;
-  const rot = ins ? "Aplicar" : (ask ? "Confirmar: já dei" : "Dei agora");
-  const cls = ask ? "warn" : "primary";
+  const rot = ins ? "Aplicar" : ask ? (cedo ? "Ainda é cedo. Confirmar?" : "Confirmar: já dei") : futuro ? "Já dei" : "Dei agora";
+  const cls = ask ? "warn" : futuro ? "" : "primary";
   return '<button class="btn ' + (grande ? "" : "sm ") + cls + '" data-act="' + (ins ? "dose-ins" : "dose") + '" data-key="' + esc(s.key) + '">' + rot + "</button>";
 }
 function slotRow(s) {
   const m = s.med;
-  let direita;
-  if (s.st === "dado") direita = '<span class="chip ok">Dado ' + hm(new Date(s.given.ms)) + "</span>";
-  else if (s.st === "futuro") direita = '<span class="chip mute">Mais tarde</span>';
-  else direita = botaoDose(s, false);
+  const direita = s.st === "dado" ? '<span class="chip ok">Dado ' + hm(new Date(s.given.ms)) + "</span>" : botaoDose(s, false);
   let sub = esc(textoDoseMed(m));
   if (s.st === "dado") {
     if (s.given.units != null && ehInsulina(m)) sub = esc(fmtNum(s.given.units) + " UI") + (s.given.site ? " · " + esc(LOCAIS[s.given.site] || "") : "");
     sub += " · por " + esc(nomeDe(s.given.by));
   }
   if (m.note && s.st !== "dado") sub += " · " + esc(m.note);
+  if (s.st === "futuro") sub += " · " + faltaTxt(s.when);
   if (s.st === "atrasado") sub += ' · <b style="color:var(--bad)">atrasado</b>';
-  return '<li class="slot ' + (s.st === "dado" ? "done" : "") + '"><span class="tm">' + esc(s.time) + '</span><div class="nm"><b>' + esc(m.name) + "</b><span>" + sub + "</span></div><div>" + direita + "</div></li>";
+  return '<li class="slot ' + (s.st === "dado" ? "done" : "") + '"><span class="tm">' + esc(s.time) + (s.outroDia ? "<small>" + s.outroDia + "</small>" : "") + '</span><div class="nm"><b>' + esc(m.name) + "</b><span>" + sub + "</span></div><div>" + direita + "</div></li>";
 }
 function cardsInsulinaLivre(hoje) {
   const livres = S.meds.filter(m => m.active !== false && m.mode === "glicemia" && (!m.start || m.start <= hoje) && (!m.end || m.end >= hoje));
@@ -342,17 +364,18 @@ function cardsInsulinaLivre(hoje) {
 
 function viewHoje() {
   const hoje = dayStr(new Date());
-  const slots = slotsComStatus(hoje);
+  const slots = slotsDaHora();
+  const deHoje = slots.filter(s => !s.outroDia);
   const pend = slots.filter(s => s.st === "agora" || s.st === "atrasado");
   let h = "";
   if (pend.length) {
     h += '<section class="alert" aria-label="Remédios na hora"><h2>Hora do remédio</h2>' + pend.map(s =>
-      '<div class="it"><div class="nm"><b>' + esc(s.med.name) + "</b><span>" + esc(textoDoseMed(s.med)) + " · marcado para " + esc(s.time) + (s.st === "atrasado" ? " · <b>atrasado</b>" : "") + "</span></div>" + botaoDose(s, true) + "</div>").join("") + "</section>";
+      '<div class="it"><div class="nm"><b>' + esc(s.med.name) + "</b><span>" + esc(textoDoseMed(s.med)) + " · marcado para " + esc(s.time) + (s.outroDia ? " de " + s.outroDia : "") + (s.st === "atrasado" ? " · <b>atrasado</b>" : "") + "</span></div>" + botaoDose(s, true) + "</div>").join("") + "</section>";
   }
   h += avisoCompras();
   h += '<div class="actions"><button class="btn primary" data-act="nova-medicao">Nova medição<small>pressão e glicemia, com data e hora automáticas</small></button></div>';
   h += '<div class="sec-title"><h2>Última medição</h2></div>' + cardUltima();
-  h += '<div class="sec-title"><h2>Remédios de hoje</h2><span class="small muted">' + slots.filter(s => s.st === "dado").length + " de " + slots.length + " dados</span></div>";
+  h += '<div class="sec-title"><h2>Remédios de hoje</h2><span class="small muted">' + deHoje.filter(s => s.st === "dado").length + " de " + deHoje.length + " dados</span></div>";
   h += slots.length
     ? '<div class="card"><ul class="slots">' + slots.map(slotRow).join("") + "</ul></div>"
     : '<div class="card empty"><b>Nenhum remédio com horário hoje</b>Cadastre os remédios na aba Remédios para receber os avisos.</div>';
@@ -360,32 +383,88 @@ function viewHoje() {
   if (S.pushState === "default" || S.pushState === "ios-install") {
     h += '<button class="btn" data-act="ajustes">Ativar avisos de remédio neste aparelho</button>';
   }
-  h += '<p class="hint">Quando alguém marca uma dose como dada, todos veem na hora.</p>';
+  h += '<p class="hint">Pode registrar antes do horário marcado: fica anotada a hora em que foi dada. Quando alguém marca uma dose, todos veem na hora.</p>';
   return h;
 }
 
-function chartSvg(series, desde, ate) {
+function escala(vals) {
+  let lo = Math.min(...vals) - 8, hi = Math.max(...vals) + 8;
+  const vao = hi - lo, passo = vao <= 110 ? 20 : vao <= 260 ? 50 : 100;
+  return { lo: Math.floor(lo / passo) * passo, hi: Math.ceil(hi / passo) * passo, passo };
+}
+/** Gráfico proporcional ao tempo. Com "g", um toque seleciona a aferição mais próxima. */
+function chartSvg(series, desde, ate, g) {
   const W = 360, H = 190, L = 36, R = 14, T = 12, B = 26;
   const vals = []; series.forEach(s => s.pts.forEach(p => vals.push(p.v)));
   if (!vals.length) return '<div class="empty">Sem medições neste período.</div>';
-  let lo = Math.min(...vals) - 8, hi = Math.max(...vals) + 8;
-  const span0 = hi - lo, step = span0 <= 110 ? 20 : span0 <= 260 ? 50 : 100;
-  lo = Math.floor(lo / step) * step; hi = Math.ceil(hi / step) * step;
+  const { lo, hi, passo } = escala(vals);
   const X = t => L + (t - desde) / (ate - desde) * (W - L - R);
   const Y = v => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
-  let g = "";
-  for (let v = lo; v <= hi; v += step) g += '<line class="gl" x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(v) + '" y2="' + Y(v) + '"/><text class="ax" x="' + (L - 6) + '" y="' + (Y(v) + 3) + '" text-anchor="end">' + v + "</text>";
-  const dias = Math.round((ate - desde) / DIA), nt = dias <= 7 ? dias : 4;
+  let o = "";
+  for (let v = lo; v <= hi; v += passo) o += '<line class="gl" x1="' + L + '" x2="' + (W - R) + '" y1="' + Y(v) + '" y2="' + Y(v) + '"/><text class="ax" x="' + (L - 6) + '" y="' + (Y(v) + 3) + '" text-anchor="end">' + v + "</text>";
+  const dias = Math.max(1, Math.round((ate - desde) / DIA)), nt = dias <= 7 ? dias : 4;
   for (let i = 0; i <= nt; i++) {
-    const t = desde + (ate - desde) * i / nt;
-    g += '<text class="ax" x="' + X(t) + '" y="' + (H - 8) + '" text-anchor="' + (i === 0 ? "start" : i === nt ? "end" : "middle") + '">' + dm(new Date(t)) + "</text>";
+    const q = desde + (ate - desde) * i / nt;
+    o += '<text class="ax" x="' + X(q) + '" y="' + (H - 8) + '" text-anchor="' + (i === 0 ? "start" : i === nt ? "end" : "middle") + '">' + dm(new Date(q)) + "</text>";
+  }
+  if (g) {
+    S.mapaPts[g] = series[0].pts.map(p => ({ x: X(p.t), id: p.id }));
+    const sel = S.ponto && S.ponto.g === g && series[0].pts.find(p => p.id === S.ponto.id);
+    if (sel) o += '<line class="sel" x1="' + X(sel.t) + '" x2="' + X(sel.t) + '" y1="' + T + '" y2="' + (H - B) + '"/>';
   }
   series.forEach(s => {
     const pts = s.pts.slice().sort((a, b) => a.t - b.t);
-    if (pts.length > 1) g += '<polyline fill="none" stroke="' + s.color + '" stroke-width="2" stroke-linejoin="round" points="' + pts.map(p => X(p.t).toFixed(1) + "," + Y(p.v).toFixed(1)).join(" ") + '"/>';
-    pts.forEach(p => { g += '<circle cx="' + X(p.t).toFixed(1) + '" cy="' + Y(p.v).toFixed(1) + '" r="3.5" fill="' + s.color + '" stroke="var(--surface)" stroke-width="1.5"/>'; });
+    if (pts.length > 1) o += '<polyline fill="none" stroke="' + s.color + '" stroke-width="2" stroke-linejoin="round" points="' + pts.map(p => X(p.t).toFixed(1) + "," + Y(p.v).toFixed(1)).join(" ") + '"/>';
+    pts.forEach(p => {
+      const sel = g && S.ponto && S.ponto.g === g && S.ponto.id === p.id;
+      o += '<circle cx="' + X(p.t).toFixed(1) + '" cy="' + Y(p.v).toFixed(1) + '" r="' + (sel ? 6 : pts.length > 60 ? 2.2 : 3.5) + '" fill="' + s.color + '" stroke="var(--surface)" stroke-width="' + (pts.length > 60 ? 0.6 : 1.5) + '"/>';
+    });
   });
-  return '<svg class="chart" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Gráfico das medições">' + g + "</svg>";
+  return '<svg class="chart' + (g ? ' toque" data-g="' + g : "") + '" viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="Gráfico das medições">' + o + "</svg>";
+}
+/** Gráfico detalhado: uma coluna por aferição, com horário e valores, rolando de lado. */
+function chartDetalhe(g, lista, series, chaveRolagem) {
+  const pts = lista.slice().sort((a, b) => a.ms - b.ms);
+  if (!pts.length) return '<div class="empty">Sem medições neste período.</div>';
+  const vals = []; pts.forEach(e => series.forEach(s => vals.push(s.val(e))));
+  const { lo, hi, passo } = escala(vals);
+  const H = 228, T = 24, B = 44, AX = 32, n = pts.length;
+  // largura visível dentro do cartão; com muitas aferições o gráfico passa disso e rola de lado
+  const visivel = Math.max(240, ($("#main").clientWidth || 343) - 66);
+  const W = Math.max(visivel, n * 46), col = W / n;
+  const X = i => col * i + col / 2;
+  const Y = v => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+  let eixo = "", o = "";
+  for (let v = lo; v <= hi; v += passo) {
+    eixo += '<text class="ax" x="' + (AX - 5) + '" y="' + (Y(v) + 4) + '" text-anchor="end">' + v + "</text>";
+    o += '<line class="gl" x1="0" x2="' + W + '" y1="' + Y(v) + '" y2="' + Y(v) + '"/>';
+  }
+  const iSel = S.ponto && S.ponto.g === g ? pts.findIndex(e => e.id === S.ponto.id) : -1;
+  if (iSel >= 0) o += '<rect class="marca" x="' + (col * iSel + 2) + '" y="2" width="' + (col - 4) + '" height="' + (H - 18) + '" rx="8"/>';
+  // separadores e nome de cada dia
+  const grupos = [];
+  pts.forEach((e, i) => { const k = dayStr(new Date(e.ms)); const u = grupos[grupos.length - 1]; if (u && u.k === k) u.n++; else grupos.push({ k, i, n: 1, d: new Date(e.ms) }); });
+  grupos.forEach((q, j) => {
+    const x = col * q.i;
+    if (j) o += '<line class="dia" x1="' + x + '" x2="' + x + '" y1="4" y2="' + (H - 2) + '"/>';
+    o += '<text class="dt" x="' + (x + col * q.n / 2) + '" y="' + (H - 5) + '" text-anchor="middle">' + (col * q.n >= 90 ? esc(shortDay(q.d).split(",")[0].replace(".", "")) + " " : "") + dm(q.d) + "</text>";
+  });
+  series.forEach((s, k) => {
+    if (n > 1) o += '<polyline fill="none" stroke="' + s.color + '" stroke-width="2" stroke-linejoin="round" points="' + pts.map((e, i) => X(i).toFixed(1) + "," + Y(s.val(e)).toFixed(1)).join(" ") + '"/>';
+    pts.forEach((e, i) => {
+      const y = Y(s.val(e));
+      o += '<circle cx="' + X(i).toFixed(1) + '" cy="' + y.toFixed(1) + '" r="' + (i === iSel ? 6.5 : 4.5) + '" fill="' + s.color + '" stroke="var(--surface)" stroke-width="1.5"/>' +
+        '<text class="vl" x="' + X(i).toFixed(1) + '" y="' + (k === 0 ? y - 9 : y + 18).toFixed(1) + '" text-anchor="middle">' + s.val(e) + "</text>";
+    });
+  });
+  pts.forEach((e, i) => {
+    const d = new Date(e.ms);
+    const desc = dm(d) + " às " + hm(d) + ": " + series.map(s => s.val(e)).join(" por ");
+    o += '<text class="hr" x="' + X(i).toFixed(1) + '" y="' + (H - 23) + '" text-anchor="middle">' + hm(d) + "</text>" +
+      '<rect class="alvo" x="' + (col * i) + '" y="0" width="' + col + '" height="' + H + '" data-act="ponto" data-g="' + g + '" data-id="' + esc(e.id) + '" tabindex="0" role="button" aria-label="' + esc(desc) + '"/>';
+  });
+  return '<div class="plot"><svg class="eixo" width="' + AX + '" height="' + H + '" aria-hidden="true">' + eixo + "</svg>" +
+    '<div class="chartscroll" data-key="' + esc(g + "|" + chaveRolagem) + '"><svg class="chart det" width="' + W + '" height="' + H + '">' + o + "</svg></div></div>";
 }
 
 function botaoCorrigir(e) {
@@ -412,23 +491,86 @@ function linhaDose(e) {
   return '<li class="row"><span class="tm">' + hm(d) + '</span><div class="mn"><b>' + esc(e.medName) + '</b><span class="by">' + sub + "</span>" + rodape(e) + '</div><div class="sd"><span class="chip ok">Dado</span>' + botaoCorrigir(e) + "</div></li>";
 }
 
+/** Período mostrado no histórico: "range" dias terminando em S.fim (vazio = hoje). */
+function janelaHist(lista) {
+  const hoje = dayStr(new Date());
+  if (S.range === "all") {
+    const agora = Date.now();
+    return { tudo: true, hoje, desde: lista ? Math.min(agora - 7 * DIA, ...lista.map(e => e.ms)) : S.olderIni, ate: agora };
+  }
+  const fim = S.fim && S.fim < hoje ? S.fim : hoje;
+  const de = new Date(fim + "T00:00"); de.setDate(de.getDate() - (S.range - 1));
+  return { hoje, fim, desde: de.getTime(), ate: new Date(fim + "T23:59:59.999").getTime() };
+}
+/** Busca registros antigos quando o período escolhido começa antes do que já foi carregado. */
+function garantirPeriodo() {
+  if (S.range === "all") return;
+  const j = janelaHist();
+  if (j.desde < S.olderIni) carregarAntigos(j.desde);
+}
+function moverJanela(sentido) {
+  const j = janelaHist();
+  const d = new Date(j.fim + "T00:00"); d.setDate(d.getDate() + sentido * S.range);
+  const novo = dayStr(d);
+  S.fim = novo >= j.hoje ? "" : novo;
+  S.ponto = null; S.more = 60;
+  render(); garantirPeriodo();
+}
+function selecionarPonto(g, id) {
+  S.ponto = S.ponto && S.ponto.g === g && S.ponto.id === id ? null : { g, id };
+  render();
+}
+function cartaoPonto(g) {
+  if (!S.ponto || S.ponto.g !== g) return "";
+  const e = entradas().find(x => x.id === S.ponto.id);
+  if (!e) return "";
+  const d = new Date(e.ms);
+  const item = (r, v) => '<div class="v"><span>' + r + "</span><b>" + v + "</b></div>";
+  return '<div class="ponto" role="status"><div class="hd"><b>' + esc(shortDay(d)) + " às " + hm(d) + '</b><button class="btn sm" data-act="ponto-fechar">Fechar</button></div><div class="vals">' +
+    (e.sys != null ? item("Pressão", e.sys + "/" + e.dia + " <small>mmHg</small>") : "") +
+    (e.pulse != null ? item("Pulso", e.pulse + " <small>bpm</small>") : "") +
+    (e.glic != null ? item("Glicemia", e.glic + " <small>mg/dL</small>") : "") + "</div>" +
+    (e.glic != null && e.momento && e.momento !== "outro" ? '<div class="small muted">' + esc(MOMENTOS[e.momento] || "") + "</div>" : "") +
+    '<div class="small muted">' + rodape(e) + "</div>" + (S.isAdmin ? "<div>" + botaoCorrigir(e) + "</div>" : "") + "</div>";
+}
+
 function viewHist() {
   let h = '<div class="seg" role="group" aria-label="Tipo de registro"><button type="button" data-act="hist" data-v="med" aria-pressed="' + (S.hist === "med") + '">Pressão e glicemia</button><button type="button" data-act="hist" data-v="dose" aria-pressed="' + (S.hist === "dose") + '">Remédios</button></div>';
   const tipo = S.hist === "med" ? "medicao" : "dose";
-  const lista = entradas().filter(e => e.type === tipo);
+  let lista = entradas().filter(e => e.type === tipo);
+  const temAlgum = lista.length > 0;
+  let janela = null;
   if (tipo === "medicao") {
-    const ate = Date.now();
-    const desde = S.range === "all" ? Math.min(ate - 7 * DIA, ...lista.map(e => e.ms)) : ate - S.range * DIA;
-    const dentro = lista.filter(e => e.ms >= desde);
-    const pr = (v, t) => '<button class="pill" data-act="range" data-v="' + v + '" aria-pressed="' + (S.range === (v === "all" ? "all" : Number(v))) + '">' + t + "</button>";
-    h += '<div class="pills" role="group" aria-label="Período">' + pr(7, "7 dias") + pr(30, "30 dias") + pr(90, "90 dias") + pr("all", "Tudo que está carregado") + "</div>";
-    h += '<div class="card stack" style="gap:10px"><div class="legend"><span><i style="background:var(--c1)"></i>Máxima</span><span><i style="background:var(--c2)"></i>Mínima</span><span>Pressão (mmHg)</span></div>' +
-      chartSvg([{ color: "var(--c1)", pts: dentro.filter(e => e.sys != null).map(e => ({ t: e.ms, v: e.sys })) }, { color: "var(--c2)", pts: dentro.filter(e => e.sys != null).map(e => ({ t: e.ms, v: e.dia })) }], desde, ate) + "</div>";
-    h += '<div class="card stack" style="gap:10px"><div class="legend"><span><i style="background:var(--c1)"></i>Glicemia (mg/dL)</span></div>' +
-      chartSvg([{ color: "var(--c1)", pts: dentro.filter(e => e.glic != null).map(e => ({ t: e.ms, v: e.glic })) }], desde, ate) + "</div>";
+    const j = janela = janelaHist(lista);
+    const dentro = lista.filter(e => e.ms >= j.desde && e.ms <= j.ate);
+    const pr = (v, t) => '<button class="pill" data-act="range" data-v="' + v + '" aria-pressed="' + (String(S.range) === String(v)) + '">' + t + "</button>";
+    h += '<div class="pills" role="group" aria-label="Período">' + pr(3, "3 dias") + pr(7, "7 dias") + pr(30, "30 dias") + pr(90, "90 dias") + pr("all", "Tudo") + "</div>";
+    if (!j.tudo) {
+      h += '<div class="periodo"><button class="btn sm" data-act="jan" data-v="-1" aria-label="Período anterior">‹ Antes</button>' +
+        '<input type="date" id="h-data" value="' + j.fim + '" max="' + j.hoje + '" aria-label="Ir para a data">' +
+        '<button class="btn sm" data-act="jan" data-v="1" aria-label="Período seguinte"' + (j.fim >= j.hoje ? " disabled" : "") + ">Depois ›</button></div>" +
+        '<div class="periodo-txt">' + dm(new Date(j.desde)) + " a " + dmy(new Date(j.ate)) +
+        (j.fim < j.hoje ? ' · <button class="linkbtn" type="button" data-act="jan-hoje">voltar para hoje</button>' : "") + "</div>";
+    }
+    if (S.carregandoAntigos) h += '<div class="notice">Carregando registros antigos…</div>';
+    const detalhe = !j.tudo && S.range <= 7;
+    const chave = S.range + "|" + (j.fim || "");
+    const pa = dentro.filter(e => e.sys != null), gl = dentro.filter(e => e.glic != null);
+    const grafPA = detalhe
+      ? chartDetalhe("pa", pa, [{ color: "var(--c1)", val: e => e.sys }, { color: "var(--c2)", val: e => e.dia }], chave)
+      : chartSvg([{ color: "var(--c1)", pts: pa.map(e => ({ t: e.ms, v: e.sys, id: e.id })) }, { color: "var(--c2)", pts: pa.map(e => ({ t: e.ms, v: e.dia, id: e.id })) }], j.desde, j.ate, "pa");
+    const grafGl = detalhe
+      ? chartDetalhe("gl", gl, [{ color: "var(--c1)", val: e => e.glic }], chave)
+      : chartSvg([{ color: "var(--c1)", pts: gl.map(e => ({ t: e.ms, v: e.glic, id: e.id })) }], j.desde, j.ate, "gl");
+    h += '<div class="card stack" style="gap:10px"><div class="legend"><span><i style="background:var(--c1)"></i>Máxima</span><span><i style="background:var(--c2)"></i>Mínima</span><span>Pressão (mmHg)</span></div>' + grafPA + cartaoPonto("pa") + "</div>";
+    h += '<div class="card stack" style="gap:10px"><div class="legend"><span><i style="background:var(--c1)"></i>Glicemia (mg/dL)</span></div>' + grafGl + cartaoPonto("gl") + "</div>";
+    h += '<p class="hint">' + (detalhe ? "Toque em um horário do gráfico para ver os detalhes. Arraste de lado para ver os outros." : "Toque no gráfico para ver a aferição mais próxima. Para ver cada horário, escolha 3 ou 7 dias.") + "</p>";
+    if (!j.tudo) lista = dentro;
   }
   if (!lista.length) {
-    h += '<div class="card empty"><b>Nada registrado ainda</b>Os registros de todos os cuidadores aparecem aqui.</div>';
+    h += temAlgum
+      ? '<div class="card empty"><b>Nada registrado neste período</b>Use “‹ Antes” ou escolha outra data.</div>'
+      : '<div class="card empty"><b>Nada registrado ainda</b>Os registros de todos os cuidadores aparecem aqui.</div>';
   } else {
     const grupos = new Map();
     lista.slice(0, S.more).forEach(e => { const k = dayStr(new Date(e.ms)); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(e); });
@@ -439,7 +581,7 @@ function viewHist() {
     });
     if (lista.length > S.more) h += '<button class="btn" data-act="more">Mostrar mais registros</button>';
   }
-  if (!S.semMais) h += '<button class="btn" data-act="antigos"' + (S.carregandoAntigos ? " disabled" : "") + ">" + (S.carregandoAntigos ? "Carregando…" : "Carregar histórico mais antigo") + '</button><p class="hint">O app mostra os últimos 60 dias ao vivo. Cada toque busca mais 6 meses para trás.</p>';
+  if (!S.semMais && (!janela || janela.tudo)) h += '<button class="btn" data-act="antigos"' + (S.carregandoAntigos ? " disabled" : "") + ">" + (S.carregandoAntigos ? "Carregando…" : "Carregar histórico mais antigo") + '</button><p class="hint">O app mostra os últimos 60 dias ao vivo. Cada toque busca mais 6 meses para trás.</p>';
   return h;
 }
 
@@ -716,22 +858,109 @@ function sheetControleMed(m) {
   if (on) $("#stop").onclick = () => guardado(() => updateDoc(doc(db, "meds", m.id), { stockOn: false }), "Estoque deste remédio não é mais controlado");
 }
 
+/** Período escolhido no relatório. */
+function periodoRel() {
+  const hoje = new Date();
+  let de, ate;
+  if (S.relDias === "x") {
+    if (!S.relDe || !S.relAte) return { erro: "Escolha as duas datas." };
+    de = new Date(S.relDe + "T00:00"); ate = new Date(S.relAte + "T00:00");
+    if (ate < de) return { erro: "A data final precisa ser depois da inicial." };
+    if ((ate - de) / DIA > 180) return { erro: "Escolha no máximo 180 dias." };
+  } else {
+    ate = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate());
+    de = new Date(ate.getTime()); de.setDate(de.getDate() - (Number(S.relDias) - 1));
+  }
+  const fim = new Date(ate.getTime()); fim.setHours(23, 59, 59, 999);
+  return { de, ate, fim };
+}
+async function buscarPeriodo(p) {
+  const snap = await getDocs(query(collection(db, "entries"), where("ts", ">=", Timestamp.fromDate(p.de)), where("ts", "<=", Timestamp.fromDate(p.fim)), orderBy("ts")));
+  return snap.docs.map(d => { const x = d.data({ serverTimestamps: "estimate" }); return Object.assign({}, x, { id: d.id, ms: x.ts && x.ts.toMillis ? x.ts.toMillis() : Date.now() }); });
+}
+/** Registros do período para mostrar na tela: os recentes vêm ao vivo; períodos antigos são buscados uma vez. */
+function registrosRel(p) {
+  const dentro = e => e.ms >= p.de.getTime() && e.ms <= p.fim.getTime();
+  if (p.de.getTime() >= S.base0) return { entries: S.entries.filter(dentro) };
+  const chave = p.de.getTime() + "-" + p.fim.getTime();
+  const c = S.relCache;
+  if (c && c.chave === chave) return c;
+  const novo = S.relCache = { chave, carregando: true };
+  buscarPeriodo(p).then(entries => { novo.entries = entries; }).catch(() => { novo.erro = true; })
+    .then(() => { novo.carregando = false; if (S.relCache === novo) render(); });
+  return novo;
+}
+/** Lista longa do relatório: mostra o começo e um botão para abrir o resto. */
+function tabelaRel(chave, cabecalho, linhas) {
+  const LIMITE = 30;
+  const aberta = S.relAberto[chave];
+  const vis = aberta ? linhas : linhas.slice(-LIMITE);
+  return (linhas.length > LIMITE ? '<button class="btn sm" data-act="rel-tudo" data-v="' + chave + '">' + (aberta ? "Mostrar só as mais recentes" : "Mostrar todas as " + linhas.length + " linhas") + "</button>" : "") +
+    '<div class="rolar"><table class="tab"><thead><tr>' + cabecalho.map(c => "<th>" + c + "</th>").join("") + "</tr></thead><tbody>" + vis.join("") + "</tbody></table></div>";
+}
+function relatorioNaTela(p) {
+  const d = registrosRel(p);
+  if (d.carregando) return '<div class="notice">Buscando os registros do período…</div>';
+  if (d.erro) return '<div class="notice bad">Não foi possível buscar este período. Verifique a internet. <button class="linkbtn" type="button" data-act="rel-tentar">Tentar de novo</button></div>';
+  const r = REL.calcular({ entries: d.entries, meds: S.meds, from: p.de, to: p.ate });
+  const quem = e => (e.importado ? "histórico importado" : nomeDe(e.by));
+  const quando = e => { const x = new Date(e.ms); return "<b>" + dm(x) + "</b><br>" + hm(x); };
+  const secao = t => '<div class="sec-title"><h2>' + t + "</h2></div>";
+  let h = secao("Resumo") + '<div class="card resumo"><div class="small muted">' + esc(S.cfg.patientName) + " · " + dmy(p.de) + " a " + dmy(p.ate) + "</div><dl>" +
+    REL.resumoLinhas(r).map(l => "<dt>" + esc(l[0]) + "</dt><dd>" + esc(l[1]) + "</dd>").join("") + "</dl></div>";
+  const ini = p.de.getTime(), fim = p.fim.getTime();
+  h += '<div class="card stack" style="gap:10px"><div class="legend"><span><i style="background:var(--c1)"></i>Máxima</span><span><i style="background:var(--c2)"></i>Mínima</span><span>Pressão (mmHg)</span></div>' +
+    chartSvg([{ color: "var(--c1)", pts: r.pa.map(e => ({ t: e.ms, v: e.sys })) }, { color: "var(--c2)", pts: r.pa.map(e => ({ t: e.ms, v: e.dia })) }], ini, fim) + "</div>";
+  h += '<div class="card stack" style="gap:10px"><div class="legend"><span><i style="background:var(--c1)"></i>Glicemia (mg/dL)</span></div>' +
+    chartSvg([{ color: "var(--c1)", pts: r.gl.map(e => ({ t: e.ms, v: e.glic })) }], ini, fim) + "</div>";
+
+  h += secao("Pressão e glicemia");
+  h += r.medicoes.length ? tabelaRel("med", ["Data", "Pressão", "Glicemia", "Detalhes"], r.medicoes.map(e => {
+    const det = [e.glic != null && e.momento !== "outro" ? MOMENTOS[e.momento] : "", e.pulse != null ? "pulso " + e.pulse : "", e.note ? "“" + e.note + "”" : "", quem(e)].filter(Boolean).join(" · ");
+    return "<tr><td>" + quando(e) + '</td><td class="n">' + (e.sys != null ? e.sys + "/" + e.dia : "-") + '</td><td class="n">' + (e.glic != null ? e.glic : "-") + '</td><td class="det">' + esc(det) + "</td></tr>";
+  })) : '<div class="card empty">Nenhuma medição no período.</div>';
+
+  h += secao("Medicamentos");
+  const meds = REL.medsDoPeriodo(S.meds, p.de, p.ate).slice().sort((a, b) => a.name.localeCompare(b.name));
+  h += meds.length ? '<ul class="rows">' + meds.map(m => '<li class="row um"><div class="mn"><b>' + esc(REL.nomeRemedio(m)) + '</b><span class="by">' + esc([REL.textoDose(m), m.mode === "glicemia" ? "" : REL.horariosRemedio(m), REL.textoDuracao(m)].filter(Boolean).join(" · ")) +
+    '</span><span class="by">Registros no período: <strong>' + esc(REL.registrosRemedio(m, r.aderencia)) + "</strong></span>" + (m.note ? '<span class="by">' + esc(m.note) + "</span>" : "") + "</div></li>").join("") + "</ul>"
+    : '<div class="card empty">Nenhum medicamento cadastrado para o período.</div>';
+
+  if (r.insulina.length) {
+    h += secao("Insulina: aplicações") + tabelaRel("ins", ["Data", "Dose", "Local", "Detalhes"], r.insulina.map(e => {
+      const det = [e.medName, e.glicBefore != null ? "glicemia antes " + e.glicBefore : "", e.sched ? "marcada " + e.sched.split("T")[1] : "extra", quem(e)].filter(Boolean).join(" · ");
+      return "<tr><td>" + quando(e) + '</td><td class="n">' + (e.units != null ? fmtNum(e.units) + " UI" : "-") + "</td><td>" + esc(LOCAIS[e.site] || "-") + '</td><td class="det">' + esc(det) + "</td></tr>";
+    }));
+  }
+  const outras = d.entries.filter(e => e.type === "dose" && e.kind !== "insulina").sort((a, b) => a.ms - b.ms);
+  if (outras.length) {
+    h += secao("Outros remédios: doses registradas") + tabelaRel("out", ["Data", "Remédio", "Detalhes"], outras.map(e => {
+      const det = [e.doseText, e.sched ? "marcada " + e.sched.split("T")[1] : "extra", quem(e)].filter(Boolean).join(" · ");
+      return "<tr><td>" + quando(e) + "</td><td>" + esc(e.medName || "") + '</td><td class="det">' + esc(det) + "</td></tr>";
+    }));
+  }
+  h += '<p class="hint">Valores digitados pelos cuidadores. Documento de apoio à consulta.</p>';
+  return h;
+}
+
 function viewRel() {
   const pill = (v, t) => '<button class="pill" data-act="rel-dias" data-v="' + v + '" aria-pressed="' + (String(S.relDias) === String(v)) + '">' + t + "</button>";
-  let h = '<div class="card stack"><div><h2>Relatório para o médico</h2><p class="muted small" style="margin:4px 0 0">Pressão e glicemia juntas, remédios, aplicações de insulina e gráficos do período.</p></div>';
+  let h = '<div class="card stack"><div><h2>Relatório para o médico</h2><p class="muted small" style="margin:4px 0 0">Veja aqui na tela. Se quiser levar ou enviar, baixe o arquivo.</p></div>';
   h += '<div class="pills" role="group" aria-label="Período">' + pill(7, "7 dias") + pill(15, "15 dias") + pill(30, "30 dias") + pill(60, "60 dias") + pill("x", "Escolher datas") + "</div>";
   if (S.relDias === "x") {
     h += '<div class="fields"><label class="fld">De<input id="r-de" type="date" value="' + esc(S.relDe) + '"></label><label class="fld">Até<input id="r-ate" type="date" value="' + esc(S.relAte) + '"></label></div>';
   }
-  h += '<div class="btns"><button class="btn primary" data-act="rel-pdf"' + (S.relBusy ? " disabled" : "") + '>Gerar PDF</button><button class="btn" data-act="rel-csv"' + (S.relBusy ? " disabled" : "") + ">Gerar planilha</button></div>";
+  const p = periodoRel();
+  h += '<div class="btns"><button class="btn primary" data-act="rel-pdf"' + (S.relBusy || p.erro ? " disabled" : "") + '>Baixar PDF</button><button class="btn" data-act="rel-csv"' + (S.relBusy || p.erro ? " disabled" : "") + ">Planilha</button></div>";
   if (S.relMsg) h += '<p class="err" role="alert">' + esc(S.relMsg) + "</p>";
   if (S.relBusy) h += '<p class="hint">Preparando o documento…</p>';
   h += "</div>";
   if (S.relArq) {
     h += '<div class="card stack"><div><b>Documento pronto</b><div class="small muted" style="overflow-wrap:anywhere">' + esc(S.relArq.nome) + '</div></div><div class="btns">' +
       ((navigator.share && navigator.canShare) ? '<button class="btn primary" data-act="rel-share">Compartilhar</button>' : "") +
-      '<button class="btn" data-act="rel-baixar">Baixar</button></div><button class="linkbtn" data-act="rel-limpar" type="button">Descartar</button></div>';
+      '<button class="btn" data-act="rel-baixar">Salvar no aparelho</button></div><button class="linkbtn" data-act="rel-limpar" type="button">Descartar</button></div>';
   }
+  h += p.erro ? '<div class="notice">' + esc(p.erro) + "</div>" : relatorioNaTela(p);
   return h;
 }
 
@@ -753,7 +982,10 @@ function render() {
   else if (S.err) h += '<div class="notice bad">Problema ao sincronizar (' + esc(S.err) + "). Se os dados não atualizarem, feche e abra o app.</div>";
   if (!navigator.onLine) h += '<div class="notice">Sem internet. O que você registrar fica guardado e é enviado quando a conexão voltar.</div>';
   h += S.tab === "hoje" ? viewHoje() : S.tab === "hist" ? viewHist() : S.tab === "meds" ? viewMeds() : S.tab === "est" ? viewEstoque() : viewRel();
+  // guarda a posição dos gráficos que rolam de lado; um gráfico novo começa no fim (mais recente)
+  document.querySelectorAll("#main .chartscroll").forEach(el => { S.rolagem[el.dataset.key] = el.scrollLeft; });
   $("#main").innerHTML = h;
+  document.querySelectorAll("#main .chartscroll").forEach(el => { const p = S.rolagem[el.dataset.key]; el.scrollLeft = p != null ? p : el.scrollWidth; });
 }
 
 /* ---------- registros ---------- */
@@ -829,6 +1061,7 @@ function sheetInsulina(med, sched) {
   openSheet("<h2>Aplicar insulina</h2>" +
     '<p class="muted" style="margin:0">' + esc(med.name) + (med.mode === "glicemia" ? " · dose conforme a glicemia" : " · prescrita: " + esc(fmtNum(med.units)) + " UI" + (sched ? " · marcada para " + esc(sched.split("T")[1]) : "")) + "</p>" +
     '<div class="stamp">Será registrada em <b data-stamp></b> (hora deste aparelho)</div>' +
+    (sched && new Date(sched).getTime() - Date.now() > CEDO ? '<div class="notice">Ainda é cedo: o horário marcado é ' + faltaTxt(new Date(sched)) + ". Registre somente se a aplicação já foi feita.</div>" : "") +
     '<label class="fld">Dose aplicada<span class="u">unidades (UI)</span><input class="big" id="f-un" type="number" inputmode="decimal" step="0.5" min="0.5" max="300" value="' + (med.mode === "glicemia" ? "" : esc(med.units)) + '" autofocus></label>' +
     '<div class="fld" role="group" aria-label="Local">Local da aplicação<div class="opts">' + RODIZIO.map(k => '<label><input type="radio" name="f-loc" value="' + k + '"' + (k === sug ? " checked" : "") + "><span>" + LOCAIS[k] + "</span></label>").join("") + "</div>" +
     '<span class="u">' + (ultLocal ? "Última vez: " + esc(LOCAIS[ultLocal.site]) + ", " + esc(dmHm(new Date(ultLocal.ms))) + ". Sugerido: " + esc(LOCAIS[sug]) + "." : "Sem aplicação anterior registrada.") + "</span></div>" +
@@ -1051,7 +1284,7 @@ async function sheetAjustes() {
     '<div class="sect"><b>Avisos de remédio</b>' + avisos + instalar + "</div>" +
     '<div id="admin-box"></div>' +
     '<p class="err" id="f-err" role="alert"></p>' +
-    '<div class="sect"><button class="btn danger block" id="b-sair">Sair</button><button class="btn block" data-close>Fechar</button></div>');
+    '<div class="sect"><button class="btn danger block" id="b-sair">Sair</button><button class="btn block" data-close>Fechar</button><p class="hint" style="text-align:center">Cuidados da Vó · versão ' + VERSAO_APP + "</p></div>");
   $("#b-nome").onclick = async () => {
     const n = $("#f-meunome").value.trim();
     if (!n) return setErr("Escreva seu nome.");
@@ -1168,26 +1401,13 @@ function sheetImportar() {
 /* ---------- relatório ---------- */
 async function gerarRelatorio(modo) {
   S.relMsg = ""; S.relArq = null;
-  let de, ate;
-  const hoje = new Date();
-  if (S.relDias === "x") {
-    S.relDe = ($("#r-de") || {}).value || S.relDe; S.relAte = ($("#r-ate") || {}).value || S.relAte;
-    if (!S.relDe || !S.relAte) { S.relMsg = "Escolha as duas datas."; render(); return; }
-    de = new Date(S.relDe + "T00:00"); ate = new Date(S.relAte + "T00:00");
-    if (ate < de) { S.relMsg = "A data final precisa ser depois da inicial."; render(); return; }
-    if ((ate - de) / DIA > 180) { S.relMsg = "Escolha no máximo 180 dias."; render(); return; }
-  } else {
-    ate = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate());
-    de = new Date(ate.getTime()); de.setDate(de.getDate() - (Number(S.relDias) - 1));
-  }
-  const fim = new Date(ate.getTime()); fim.setHours(23, 59, 59, 999);
+  const p = periodoRel();
+  if (p.erro) { S.relMsg = p.erro; render(); return; }
   S.relBusy = true; render();
   try {
-    const snap = await getDocs(query(collection(db, "entries"), where("ts", ">=", Timestamp.fromDate(de)), where("ts", "<=", Timestamp.fromDate(fim)), orderBy("ts")));
-    const entries = snap.docs.map(d => { const x = d.data({ serverTimestamps: "estimate" }); return Object.assign({}, x, { id: d.id, ms: x.ts && x.ts.toMillis ? x.ts.toMillis() : Date.now() }); });
-    const R = await import("./relatorio.js");
-    const dados = { entries, meds: S.meds, nomes: S.caregivers, paciente: S.cfg.patientName, from: de, to: ate };
-    S.relArq = modo === "pdf" ? await R.gerarPDF(dados) : R.gerarCSV(dados);
+    const entries = await buscarPeriodo(p);
+    const dados = { entries, meds: S.meds, nomes: S.caregivers, paciente: S.cfg.patientName, from: p.de, to: p.ate };
+    S.relArq = modo === "pdf" ? await REL.gerarPDF(dados) : REL.gerarCSV(dados);
   } catch (e) {
     S.relMsg = (e && e.message && !e.code) ? e.message : "Não foi possível gerar o documento. Verifique a internet e tente de novo.";
   }
@@ -1216,8 +1436,16 @@ document.addEventListener("click", ev => {
   const au = ev.target.closest("[data-auth]");
   if (au) { S.authMode = au.dataset.auth; S.authMsg = ""; renderAuth(); return; }
   const tb = ev.target.closest(".tabs button");
-  if (tb) { S.tab = tb.dataset.tab; S.more = 60; render(); window.scrollTo(0, 0); return; }
+  if (tb) { S.tab = tb.dataset.tab; S.more = 60; S.ponto = null; S.rolagem = {}; S.relCache = null; render(); window.scrollTo(0, 0); return; }
   if (ev.target.closest("#who")) { sheetAjustes(); return; }
+  const graf = ev.target.closest("svg[data-g]");
+  if (graf) {
+    const caixa = graf.getBoundingClientRect();
+    const x = (ev.clientX - caixa.left) * graf.viewBox.baseVal.width / caixa.width;
+    const perto = (S.mapaPts[graf.dataset.g] || []).reduce((m, p) => (!m || Math.abs(p.x - x) < Math.abs(m.x - x) ? p : m), null);
+    if (perto) selecionarPonto(graf.dataset.g, perto.id);
+    return;
+  }
   const a = ev.target.closest("[data-act]");
   if (!a) return;
   const act = a.dataset.act;
@@ -1227,7 +1455,11 @@ document.addEventListener("click", ev => {
   else if (act === "novo-med") sheetMed(null);
   else if (act === "ajustes") sheetAjustes();
   else if (act === "hist") { S.hist = a.dataset.v; S.more = 60; render(); }
-  else if (act === "range") { S.range = a.dataset.v === "all" ? "all" : Number(a.dataset.v); render(); }
+  else if (act === "range") { S.range = a.dataset.v === "all" ? "all" : Number(a.dataset.v); S.ponto = null; S.more = 60; render(); garantirPeriodo(); }
+  else if (act === "jan") moverJanela(Number(a.dataset.v));
+  else if (act === "jan-hoje") { S.fim = ""; S.ponto = null; render(); }
+  else if (act === "ponto") selecionarPonto(a.dataset.g, a.dataset.id);
+  else if (act === "ponto-fechar") { S.ponto = null; render(); }
   else if (act === "antigos") carregarAntigos();
   else if (act === "more") { S.more += 60; render(); }
   else if (act === "edit-entry") { const e = entradas().find(x => x.id === a.dataset.id); if (e) sheetEditarRegistro(e); }
@@ -1245,21 +1477,23 @@ document.addEventListener("click", ev => {
   else if (act === "edit-med") { const m = S.meds.find(x => x.id === a.dataset.id); if (m) sheetMed(m); }
   else if (act === "dose-livre") { const m = S.meds.find(x => x.id === a.dataset.id); if (m) sheetInsulina(m, null); }
   else if (act === "dose-ins") {
-    const s = slotsComStatus(dayStr(new Date())).find(x => x.key === a.dataset.key);
+    const s = acharSlot(a.dataset.key);
     if (s && !s.given) sheetInsulina(s.med, s.sched);
     else if (s) { toast("Já foi registrada por " + nomeDe(s.given.by)); render(); }
   } else if (act === "dose") {
     const key = a.dataset.key;
     if (S.confirm !== key) { S.confirm = key; render(); clearTimeout(S.confirmT); S.confirmT = setTimeout(() => { S.confirm = null; render(); }, 5000); return; }
     S.confirm = null;
-    const s = slotsComStatus(dayStr(new Date())).find(x => x.key === key);
+    const s = acharSlot(key);
     if (!s) { render(); return; }
     if (s.given) { toast("Já foi registrada por " + nomeDe(s.given.by)); render(); return; }
     registrarDose(s.med, s.sched, {}).then(() => toast("Dose registrada" + restamApos(s.med, {}))).catch(e => {
       toast(e && e.code === "permission-denied" ? "Outra pessoa acabou de registrar esta dose." : "Não foi possível registrar. Tente de novo.");
     });
     render();
-  } else if (act === "rel-dias") { S.relDias = a.dataset.v === "x" ? "x" : Number(a.dataset.v); S.relMsg = ""; render(); }
+  } else if (act === "rel-dias") { S.relDias = a.dataset.v === "x" ? "x" : Number(a.dataset.v); S.relMsg = ""; S.relArq = null; S.relAberto = {}; render(); }
+  else if (act === "rel-tudo") { S.relAberto[a.dataset.v] = !S.relAberto[a.dataset.v]; render(); }
+  else if (act === "rel-tentar") { S.relCache = null; render(); }
   else if (act === "rel-pdf") gerarRelatorio("pdf");
   else if (act === "rel-csv") gerarRelatorio("csv");
   else if (act === "rel-share") compartilhar(S.relArq);
@@ -1268,13 +1502,23 @@ document.addEventListener("click", ev => {
 });
 document.addEventListener("change", ev => {
   if (ev.target.id === "a-show") { const p = $("#a-pass"); if (p) p.type = ev.target.checked ? "text" : "password"; }
-  if (ev.target.id === "r-de") S.relDe = ev.target.value;
-  if (ev.target.id === "r-ate") S.relAte = ev.target.value;
+  if (ev.target.id === "r-de" || ev.target.id === "r-ate") {
+    if (ev.target.id === "r-de") S.relDe = ev.target.value; else S.relAte = ev.target.value;
+    S.relMsg = ""; S.relArq = null; S.relAberto = {}; render();
+  }
+  if (ev.target.id === "h-data" && ev.target.value) {
+    S.fim = ev.target.value >= dayStr(new Date()) ? "" : ev.target.value;
+    S.ponto = null; S.more = 60; render(); garantirPeriodo();
+  }
 });
 document.addEventListener("submit", ev => {
   if (ev.target.id === "f-auth") { ev.preventDefault(); enviarAuth(); }
 });
-document.addEventListener("keydown", ev => { if (ev.key === "Escape" && !$("#ov").hidden) closeSheet(); });
+document.addEventListener("keydown", ev => {
+  if (ev.key === "Escape" && !$("#ov").hidden) closeSheet();
+  const alvo = ev.target.closest && ev.target.closest('[data-act="ponto"]');
+  if (alvo && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); selecionarPonto(alvo.dataset.g, alvo.dataset.id); }
+});
 window.addEventListener("online", () => render());
 window.addEventListener("offline", () => render());
 window.addEventListener("beforeinstallprompt", ev => { ev.preventDefault(); S.installEvt = ev; });
