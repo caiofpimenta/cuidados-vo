@@ -39,6 +39,7 @@ export function consumoMed(m, ctx) {
   if (m.active === false) return { perDay: 0, parado: "suspenso" };
   if (m.end && m.end < ctx.hoje) return { perDay: 0, parado: "encerrado" };
   const insulina = m.kind === "insulina";
+  if (m.mode === "sos") return { perDay: null }; // só quando precisa: não há gasto previsto por dia
   const teste = m.frOn ? num(m.frTeste, 0) : 0; // unidades descartadas no teste da caneta, a cada aplicação
   if (m.mode === "glicemia") {
     const doses = (ctx.entries || []).filter(e => e.type === "dose" && e.medId === m.id && e.ms >= ctx.now - 14 * DIA);
@@ -81,6 +82,14 @@ export function situacao(it, ctx) {
     acabaEm: dias != null ? ctx.now + dias * DIA : null, nivel: "ok", cobreAteFim: false
   };
   if (c.parado) { r.nivel = "parado"; r.parado = c.parado; return r; }
+  if (it.tipo === "med" && it.raw.mode === "sos") {
+    // sem horário: o aviso é por número de doses que ainda restam (o campo alertDays guarda esse número)
+    r.doses = Math.floor(q / (it.raw.perDose > 0 ? it.raw.perDose : 1) + 1e-9);
+    if (q <= 0) r.nivel = "zerado";
+    else if (r.doses <= Math.min(2, it.alertDays)) r.nivel = "urgente";
+    else if (r.doses <= it.alertDays) r.nivel = "atencao";
+    return r;
+  }
   if (q <= 0) { r.nivel = "zerado"; return r; }
   if (dias != null) {
     const fim = it.tipo === "med" ? it.raw.end : null;
@@ -107,6 +116,8 @@ export function precisaComprar(itens, ctx) {
 }
 
 export const ROTULO_NIVEL = { zerado: "Acabou", urgente: "Comprar já", atencao: "Comprar em breve", ok: "Em dia", parado: "Sem uso agora" };
+
+export const fraseDoses = n => (n < 1 ? "menos de 1 dose" : n === 1 ? "1 dose" : n + " doses");
 
 export function fraseDias(dias) {
   if (dias == null) return "";

@@ -27,7 +27,7 @@ export function horariosVencidos(meds, tz, instante = new Date()) {
   const saida = [];
   for (const dia of [diaAnterior(agora.dia), agora.dia]) {
     for (const m of meds) {
-      if (m.active === false || m.mode === "glicemia") continue;
+      if (m.active === false || m.mode === "glicemia" || m.mode === "sos") continue;
       if (m.start && m.start > dia) continue;
       if (m.end && m.end < dia) continue;
       for (const t of m.times || []) {

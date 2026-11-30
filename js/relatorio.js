@@ -92,10 +92,11 @@ export function resumoLinhas(r) {
 export function nomeRemedio(m) {
   return m.kind === "insulina" && m.insulinType && !m.name.toLowerCase().includes(m.insulinType.toLowerCase()) ? m.name + " (" + m.insulinType + ")" : m.name;
 }
-export const horariosRemedio = m => (m.mode === "glicemia" ? "Conforme a glicemia" : (m.times || []).join(", "));
+export const horariosRemedio = m => (m.mode === "glicemia" ? "Conforme a glicemia" : m.mode === "sos" ? "Quando precisar" : (m.times || []).join(", "));
 export function registrosRemedio(m, aderencia) {
   const a = aderencia[m.id] || { esperadas: 0, dadas: 0, extras: 0 };
   if (m.mode === "glicemia") return a.extras + " aplicações";
+  if (m.mode === "sos") return a.extras + (a.extras === 1 ? " dose" : " doses");
   return a.dadas + " de " + a.esperadas + (a.extras ? " (+" + a.extras + " extras)" : "");
 }
 
@@ -254,7 +255,8 @@ export async function gerarPDF({ entries, meds, nomes, paciente, from, to }) {
       ["Data", "Hora", "Remédio", "Dose", "Horário programado", "Registrado por"],
       outras.sort((a, b) => a.ms - b.ms).map(e => {
         const d = new Date(e.ms);
-        return [dmy(d), hm(d), e.medName || "", e.doseText || "", e.sched ? e.sched.split("T")[1] : "extra", quem(e.by)];
+        const quando = e.sched ? e.sched.split("T")[1] : e.sos ? "quando precisou" + (e.note ? ": " + e.note : "") : "extra";
+        return [dmy(d), hm(d), e.medName || "", e.doseText || "", quando, quem(e.by)];
       }),
       { 0: { cellWidth: 56 }, 1: { cellWidth: 34 }, 4: { cellWidth: 80 } }
     );
@@ -286,7 +288,7 @@ export function gerarCSV({ entries, nomes, paciente, from, to }) {
       return [dmy(d), hm(d), "Medicao", e.sys, e.dia, e.pulse, e.glic, e.glic != null ? MOMENTOS[e.momento] : "", "", "", "", "", "", "", e.note, e.importado ? "Historico importado" : q(e.by)];
     }
     return [dmy(d), hm(d), e.kind === "insulina" ? "Insulina" : "Remedio", "", "", "", "", "", e.medName, e.doseText, e.units, LOCAIS[e.site] || "",
-      e.glicBefore, e.sched ? e.sched.replace("T", " ") : "", e.note, q(e.by)];
+      e.glicBefore, e.sched ? e.sched.replace("T", " ") : e.sos ? "quando precisou" : "", e.note, q(e.by)];
   });
   const texto = "﻿" + [cab].concat(linhas).map(l => l.map(cel).join(";")).join("\r\n");
   const nome = "registros_" + slugArquivo(paciente) + "_" + dayStr(from) + "_a_" + dayStr(to) + ".csv";

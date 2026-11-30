@@ -258,3 +258,7 @@ button{cursor:pointer}
 .faixa.laranja{border-left:7px solid #FF8A00}
 .slot.faixa,.alert .it.faixa{padding-left:10px}
 .med .hd .etiqueta,.stk .hd .etiqueta{display:block;width:max-content;margin-bottom:4px}
+
+/* remédio só quando precisar: sem a coluna do horário */
+.slot.sem-hora{grid-template-columns:1fr auto}
+.slot.sem-hora .nm span{display:block}

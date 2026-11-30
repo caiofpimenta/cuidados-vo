@@ -3,7 +3,7 @@ importScripts("firebase-config.js");
 importScripts("https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js");
 importScripts("https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging-compat.js");
 
-const VERSAO = "v7";
+const VERSAO = "v8";
 const CACHE = "cuidados-" + VERSAO;
 const ARQUIVOS = [
   "./", "index.html", "style.css", "firebase-config.js", "manifest.webmanifest",

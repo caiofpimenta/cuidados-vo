@@ -130,4 +130,13 @@ const ap = []; for (let d = 0; d < 5; d++) for (const id of ["a", "b"]) for (let
 s = sitM({ auto: "agulha", stockQty: 20 }, ctx({ entries: ap })); assert.ok(Math.abs(s.perDay - 2) < 0.01, "agulhas/dia " + s.perDay);
 // sem histórico, agulha usa o número de insulinas cadastradas
 s = sitM({ auto: "agulha", stockQty: 20 }, ctx({ meds: [ins({ id: "a" }), ins({ id: "b" })] })); assert.equal(s.perDay, 2);
+// 26) remédio só quando precisar: sem gasto por dia, aviso pelo número de doses que restam
+const sos = o => med(Object.assign({ mode: "sos", times: [], perDose: 2, alertDays: 5 }, o));
+s = sit(sos({ stockQty: 40 })); assert.equal(s.perDay, null); assert.equal(s.dias, null); assert.equal(s.doses, 20); assert.equal(s.nivel, "ok");
+assert.equal(sit(sos({ stockQty: 10 })).nivel, "atencao");
+assert.equal(sit(sos({ stockQty: 4 })).nivel, "urgente");
+s = sit(sos({ stockQty: 1 })); assert.equal(s.doses, 0); assert.equal(s.nivel, "urgente");
+assert.equal(sit(sos({ stockQty: 0 })).nivel, "zerado");
+assert.equal(sit(sos({ stockQty: 0, active: false })).nivel, "parado");
+assert.equal(E.fraseDoses(0), "menos de 1 dose"); assert.equal(E.fraseDoses(1), "1 dose"); assert.equal(E.fraseDoses(7), "7 doses");
 console.log("ok: todos os testes de estoque");

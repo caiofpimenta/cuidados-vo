@@ -146,6 +146,7 @@ store.set("meds/m2", Object.assign(store.get("meds/m2"), { frOn: true, frCap: 30
 [["tiras", "Tiras de glicemia", "tiras", "glicemia", 42], ["lanc", "Lancetas de segurança", "lancetas", "glicemia", 60], ["agu", "Agulhas da caneta", "agulhas", "agulha", 9]].forEach(([id, name, unit, auto, stockQty]) =>
   store.set("supplies/" + id, { name, unit, auto, stockQty, pack: 0, alertDays: 7, minQty: 0, perDay: 0, active: true, by: "u2", stockAt: ts(agora - 86400000), stockBy: "u2" }));
 store.set("supplies/dip", { name: "Dipirona gotas", unit: "ml", stockQty: 20, pack: 20, alertDays: 5, minQty: 0, perDay: 0, active: true, by: "u2", stockAt: ts(agora - 86400000), stockBy: "u2" });
+store.set("meds/m5", { name: "Paracetamol", kind: "comprimido", dose: "750 mg", mode: "sos", times: [], start: "2026-11-01", end: null, active: true, by: "u2", note: "se tiver dor ou febre", stockOn: true, stockQty: 12, stockUnit: "comprimidos", perDose: 1, pack: 20, alertDays: 5, stockAt: ts(agora - 86400000), stockBy: "u2" });
 globalThis.__store = store; // para os testes conferirem o que foi gravado
 store.set("barcodes/7891000100103", { item: "sup:s1", pack: 36, name: "Fraldas G", by: "u2" });
 store.set("supplies/s1", { name: "Fraldas G", unit: "fraldas", stockQty: 14, pack: 36, alertDays: 7, minQty: 0, perDay: 0, active: true, by: "u2", stockAt: ts(agora - 86400000), stockBy: "u3" });

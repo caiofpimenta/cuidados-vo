@@ -181,6 +181,13 @@ Aba **Estoque**. Mostra quanto ainda tem em casa, para quantos dias dá e quando
 - Código de barras novo de um remédio: escolha **Um remédio novo** e preencha o mesmo cadastro.
 - **Etiqueta de cor da insulina:** verde ou laranja, escolhida no cadastro e obrigatória. Aparece na tela Hoje, nos Remédios, no Estoque, no Histórico e no alto da tela de aplicação. Cole uma etiqueta da mesma cor na caneta. Em insulina já cadastrada, o administrador escolhe em **Corrigir ou encerrar**.
 
+## Remédio só quando precisar (versão 8)
+
+- No cadastro de um remédio que não é insulina, em **Quando dar**, escolha **Só quando precisar**. Ele não tem horário nem aviso no celular.
+- Para registrar: tela Hoje, bloco **Quando precisar**, ou o botão **Registrar dose** na aba Remédios. A tela mostra quando foi a última dose e quem deu; o motivo é opcional e aparece no relatório.
+- Com estoque informado, informe quanto foi dado. O aviso de compra é por **doses restantes** (padrão: 5).
+- Para mudar um remédio já cadastrado, o administrador usa **Corrigir ou encerrar**.
+
 ## 11. Pontos de atenção
 
 - **Atraso dos avisos:** o agendador do GitHub roda "a cada 5 minutos", mas costuma atrasar de 5 a 15 minutos, e às vezes mais. O aviso de remédio atrasado é reenviado 30 minutos depois, se ainda não houver registro.

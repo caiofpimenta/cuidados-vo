@@ -8,7 +8,7 @@ export const dmy = d => dm(d) + "/" + d.getFullYear();
 export const dmHm = d => dm(d) + " às " + hm(d);
 export const longDay = d => new Intl.DateTimeFormat("pt-BR", { weekday: "long", day: "numeric", month: "long" }).format(d);
 export const shortDay = d => new Intl.DateTimeFormat("pt-BR", { weekday: "short", day: "numeric", month: "short" }).format(d);
-export const VERSAO_APP = "7";
+export const VERSAO_APP = "8";
 export const MIN = 60000;
 export const DIA = 86400000;
 
@@ -42,11 +42,11 @@ export function slugArquivo(s) {
   return String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_|_$/g, "");
 }
 
-/** Horários programados de um dia ("YYYY-MM-DD"). Insulina "conforme a glicemia" não tem horário fixo. */
+/** Horários programados de um dia ("YYYY-MM-DD"). "Conforme a glicemia" e "só quando precisar" não têm horário fixo. */
 export function slotsDoDia(meds, ds) {
   const out = [];
   for (const m of meds) {
-    if (m.active === false || m.mode === "glicemia") continue;
+    if (m.active === false || m.mode === "glicemia" || m.mode === "sos") continue;
     if (m.start && m.start > ds) continue;
     if (m.end && m.end < ds) continue;
     for (const t of (m.times || [])) {
