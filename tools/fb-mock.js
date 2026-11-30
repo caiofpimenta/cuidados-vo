@@ -145,6 +145,7 @@ const diaDaqui = n => { const d = new Date(agora); d.setDate(d.getDate() + n); r
 store.set("meds/m2", Object.assign(store.get("meds/m2"), { frOn: true, frCap: 300, frTeste: 3, frDias: 28, frQty: 120, frEm: diaDaqui(-9), frVal: diaDaqui(200), frLotes: [{ val: diaDaqui(120), mes: false, n: 3 }, { val: diaDaqui(270), mes: true, n: 1 }], frTroca: agora - 9 * 86400000 }));
 [["tiras", "Tiras de glicemia", "tiras", "glicemia", 42], ["lanc", "Lancetas de segurança", "lancetas", "glicemia", 60], ["agu", "Agulhas da caneta", "agulhas", "agulha", 9]].forEach(([id, name, unit, auto, stockQty]) =>
   store.set("supplies/" + id, { name, unit, auto, stockQty, pack: 0, alertDays: 7, minQty: 0, perDay: 0, active: true, by: "u2", stockAt: ts(agora - 86400000), stockBy: "u2" }));
+store.set("supplies/dip", { name: "Dipirona gotas", unit: "ml", stockQty: 20, pack: 20, alertDays: 5, minQty: 0, perDay: 0, active: true, by: "u2", stockAt: ts(agora - 86400000), stockBy: "u2" });
 globalThis.__store = store; // para os testes conferirem o que foi gravado
 store.set("barcodes/7891000100103", { item: "sup:s1", pack: 36, name: "Fraldas G", by: "u2" });
 store.set("supplies/s1", { name: "Fraldas G", unit: "fraldas", stockQty: 14, pack: 36, alertDays: 7, minQty: 0, perDay: 0, active: true, by: "u2", stockAt: ts(agora - 86400000), stockBy: "u3" });

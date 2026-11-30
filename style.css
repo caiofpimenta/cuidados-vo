@@ -243,3 +243,18 @@ button{cursor:pointer}
 .validade{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr) minmax(0,1fr);gap:8px;align-items:end}
 .lote{display:flex;flex-direction:column;gap:8px;border:1px solid var(--line);border-radius:12px;padding:12px}
 .alert.insulina .it .nm>span{display:block}
+
+/* etiqueta de cor da insulina: verde ou laranja */
+.etiqueta{display:inline-block;vertical-align:2px;border-radius:6px;padding:0 8px;font-size:.7rem;font-weight:700;text-transform:uppercase;letter-spacing:.06em;line-height:1.7;white-space:nowrap}
+.slot .nm .etiqueta,.slot .nm span.etiqueta{font-size:.68rem}
+.etiqueta.verde,.slot .nm span.etiqueta.verde,.etiqueta-topo.verde,.opts input:checked+span.cor.verde{background:#15803D;color:#fff;border-color:#15803D}
+.etiqueta.laranja,.slot .nm span.etiqueta.laranja,.etiqueta-topo.laranja,.opts input:checked+span.cor.laranja{background:#FF8A00;color:#1F1100;border-color:#FF8A00}
+.etiqueta-topo{border-radius:12px;padding:12px 14px;font-weight:700;font-size:1.15rem;overflow-wrap:anywhere}
+.opts span.cor{gap:8px}
+.opts span.cor::before{content:"";width:20px;height:20px;border-radius:6px;border:2px solid #fff}
+.opts span.cor.verde::before{background:#15803D}
+.opts span.cor.laranja::before{background:#FF8A00}
+.faixa.verde{border-left:7px solid #16A34A}
+.faixa.laranja{border-left:7px solid #FF8A00}
+.slot.faixa,.alert .it.faixa{padding-left:10px}
+.med .hd .etiqueta,.stk .hd .etiqueta{display:block;width:max-content;margin-bottom:4px}
