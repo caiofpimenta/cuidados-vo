@@ -106,9 +106,12 @@ export function writeBatch() {
   return {
     set: (r, d) => { ops.push(["set", r, d]); },
     update: (r, d) => { ops.push(["upd", r, d]); },
+    delete: r => { ops.push(["del", r]); },
     commit: async () => {
       for (const [k, r] of ops) if (k === "set" && store.has(r.path) && /^entries\/dose_/.test(r.path) && !globalThis.__admin) throw Object.assign(new Error("negado"), { code: "permission-denied" });
-      ops.forEach(([k, r, d]) => { const at = store.get(r.path) || {}; store.set(r.path, k === "set" ? resolve(d, at) : Object.assign({}, at, resolve(d, at))); });
+      // como no Firestore de verdade: atualizar um documento que não existe derruba o lote inteiro
+      for (const [k, r] of ops) if (k === "upd" && !store.has(r.path)) throw Object.assign(new Error("não existe " + r.path), { code: "not-found" });
+      ops.forEach(([k, r, d]) => { if (k === "del") return store.delete(r.path); const at = store.get(r.path) || {}; store.set(r.path, k === "set" ? resolve(d, at) : Object.assign({}, at, resolve(d, at))); });
       avisar();
     }
   };
@@ -138,6 +141,11 @@ store.set("meds/m3", { name: "Insulina Regular", kind: "insulina", insulinType: 
 store.set("meds/m4", { name: "Amoxicilina", kind: "comprimido", dose: "500 mg", mode: "fixo", times: ["08:00", "16:00"], start: "2026-11-15", end: hojeStr, active: true, by: "u3" });
 store.set("meds/m1", Object.assign(store.get("meds/m1"), { stockOn: true, stockQty: 11, stockUnit: "comprimidos", perDose: 1, pack: 30, alertDays: 7, stockAt: ts(agora - 2 * 86400000), stockBy: "u2" }));
 store.set("meds/m2", Object.assign(store.get("meds/m2"), { stockOn: true, stockQty: 640, stockUnit: "UI", pack: 300, alertDays: 10, stockAt: ts(agora - 5 * 86400000), stockBy: "u1" }));
+const diaDaqui = n => { const d = new Date(agora); d.setDate(d.getDate() + n); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+store.set("meds/m2", Object.assign(store.get("meds/m2"), { frOn: true, frCap: 300, frTeste: 3, frDias: 28, frQty: 120, frEm: diaDaqui(-9), frVal: diaDaqui(200), frLotes: [{ val: diaDaqui(120), mes: false, n: 3 }, { val: diaDaqui(270), mes: true, n: 1 }], frTroca: agora - 9 * 86400000 }));
+[["tiras", "Tiras de glicemia", "tiras", "glicemia", 42], ["lanc", "Lancetas de segurança", "lancetas", "glicemia", 60], ["agu", "Agulhas da caneta", "agulhas", "agulha", 9]].forEach(([id, name, unit, auto, stockQty]) =>
+  store.set("supplies/" + id, { name, unit, auto, stockQty, pack: 0, alertDays: 7, minQty: 0, perDay: 0, active: true, by: "u2", stockAt: ts(agora - 86400000), stockBy: "u2" }));
+globalThis.__store = store; // para os testes conferirem o que foi gravado
 store.set("barcodes/7891000100103", { item: "sup:s1", pack: 36, name: "Fraldas G", by: "u2" });
 store.set("supplies/s1", { name: "Fraldas G", unit: "fraldas", stockQty: 14, pack: 36, alertDays: 7, minQty: 0, perDay: 0, active: true, by: "u2", stockAt: ts(agora - 86400000), stockBy: "u3" });
 store.set("supplies/s2", { name: "Fraldas noturnas", unit: "fraldas", stockQty: 40, pack: 24, alertDays: 7, minQty: 10, perDay: 1, active: true, by: "u2", stockAt: ts(agora - 3 * 86400000), stockBy: "u2" });

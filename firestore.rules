@@ -116,6 +116,12 @@ service cloud.firestore {
       return d.stockQty is number && d.stockQty >= -100000 && d.stockQty <= 1000000;
     }
 
+    // Insulina por frasco: o frasco em uso (frQty, frEm, frVal) e os fechados por validade (frLotes).
+    function validFrascos(d) {
+      return (!('frQty' in d) || (d.frQty is number && d.frQty >= -100000 && d.frQty <= 100000))
+        && (!('frLotes' in d) || (d.frLotes is list && d.frLotes.size() <= 40));
+    }
+
     // Remédios: qualquer cuidador cadastra; só o administrador corrige. A exceção é o estoque
     // (controlar, repor, contar), que qualquer cuidador atualiza, sem mexer no resto do cadastro.
     match /meds/{id} {
@@ -124,8 +130,10 @@ service cloud.firestore {
       allow update: if isAdmin()
         || (isMember()
             && request.resource.data.diff(resource.data).affectedKeys()
-                 .hasOnly(['stockOn', 'stockQty', 'stockAt', 'stockBy', 'stockUnit', 'perDose', 'pack', 'alertDays'])
-            && (!('stockQty' in request.resource.data) || validQty(request.resource.data)));
+                 .hasOnly(['stockOn', 'stockQty', 'stockAt', 'stockBy', 'stockUnit', 'perDose', 'pack', 'alertDays',
+                           'frOn', 'frCap', 'frTeste', 'frDias', 'frQty', 'frEm', 'frVal', 'frLotes', 'frTroca'])
+            && (!('stockQty' in request.resource.data) || validQty(request.resource.data))
+            && validFrascos(request.resource.data));
       allow delete: if isAdmin();
     }
 

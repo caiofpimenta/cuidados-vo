@@ -38,6 +38,7 @@ function toast(msg) {
 function openSheet(html, opts) {
   opts = opts || {};
   const ov = $("#ov"), p = $("#panel");
+  p.oninput = p.onclick = p.onchange = null; // nada do painel anterior continua valendo
   p.innerHTML = html; ov.hidden = false;
   sheetOnClose = opts.onClose || null;
   setTimeout(() => { const f = p.querySelector("[autofocus]"); if (f) f.focus(); }, 30);
@@ -378,6 +379,7 @@ function viewHoje() {
     h += '<section class="alert" aria-label="Remédios na hora"><h2>Hora do remédio</h2>' + pend.map(s =>
       '<div class="it"><div class="nm"><b>' + esc(s.med.name) + "</b><span>" + esc(textoDoseMed(s.med)) + " · marcado para " + esc(s.time) + (s.outroDia ? " de " + s.outroDia : "") + (s.st === "atrasado" ? " · <b>atrasado</b>" : "") + "</span></div>" + botaoDose(s, true) + "</div>").join("") + "</section>";
   }
+  h += avisoFrascos();
   h += avisoCompras();
   h += '<div class="actions"><button class="btn primary" data-act="nova-medicao">Nova medição<small>pressão e glicemia, com data e hora automáticas</small></button></div>';
   h += '<div class="sec-title"><h2>Última medição</h2></div>' + cardUltima();
@@ -633,6 +635,7 @@ function cardMed(m) {
   const sub = ehInsulina(m) ? tipoIns + textoDoseMed(m) : (m.dose || "");
   return '<article class="card med"><div class="hd"><div style="min-width:0"><b>' + esc(m.name) + '</b><div class="muted">' + esc(sub) + '</div></div><span class="chip ' + du.c + '">' + esc(du.t) + "</span></div>" +
     horariosDoCard(m) +
+    linhaFrasco(m) +
     (m.note ? '<div class="small muted">' + esc(m.note) + "</div>" : "") +
     '<div class="small muted">Cadastrado por ' + esc(nomeDe(m.by)) + "</div>" +
     (S.isAdmin ? '<div><button class="btn sm" data-act="edit-med" data-id="' + esc(m.id) + '">Corrigir ou encerrar</button></div>' : "") + "</article>";
@@ -652,7 +655,7 @@ function viewMeds() {
 }
 
 /* ---------- estoque ---------- */
-const ctxEst = () => ({ now: Date.now(), hoje: dayStr(new Date()), entries: entradas(), log: S.log });
+const ctxEst = () => ({ now: Date.now(), hoje: dayStr(new Date()), entries: entradas(), log: S.log, meds: S.meds });
 const itensEst = () => EST.listarItens(S.meds, S.supplies);
 const compras = () => EST.precisaComprar(itensEst(), ctxEst());
 const qtdTxt = (it, q) => fmtNum(q, 1) + " " + it.unidade;
@@ -665,21 +668,60 @@ const nomeItem = chave => {
 };
 const CLASSE_NIVEL = { zerado: "bad", urgente: "bad", atencao: "warn", ok: "ok", parado: "mute" };
 
+const diaCurto = d => dm(new Date(d + "T00:00"));
+const plural = (n, um, varios) => fmtNum(n) + " " + (n === 1 ? um : varios);
+
+function cardFrasco(it) {
+  const m = it.raw, ctx = ctxEst(), s = EST.situacao(it, ctx), sim = s.frasco;
+  let uso;
+  if (!m.frEm) uso = '<div class="small muted">Nenhum frasco em uso anotado.</div>';
+  else {
+    const faltam = EST.diasEntre(ctx.hoje, sim.descarte);
+    uso = '<div class="qty">' + fmtNum(Math.max(0, m.frQty || 0), 0) + "<small>UI</small></div>" +
+      '<div class="small muted">aberto em ' + diaCurto(m.frEm) + " · " + (faltam < 0 ? '<b style="color:var(--bad)">prazo vencido em ' + diaCurto(sim.descarte) + "</b>" : "usar até <b>" + diaCurto(sim.descarte) + "</b> (" + (faltam === 0 ? "hoje é o último dia" : "faltam " + plural(faltam, "dia", "dias")) + ")") + "</div>";
+  }
+  const lotes = (m.frLotes || []).filter(l => l.n > 0);
+  const fechados = lotes.length
+    ? '<div class="lotes">' + lotes.map(l => '<span class="chip ' + (l.val < ctx.hoje ? "bad" : "mute") + '">' + fmtNum(l.n) + " · val. " + EST.textoValidade(l.val, l.mes) + (l.val < ctx.hoje ? " (vencido)" : "") + "</span>").join("") + "</div>"
+    : '<div class="small muted">Nenhum frasco fechado.</div>';
+  const l = [];
+  if (s.nivel === "parado") l.push(s.parado === "suspenso" ? "Remédio suspenso: não está descontando." : "Tratamento encerrado.");
+  else if (s.dias != null && s.dias > 0) l.push((s.estimado ? "Pelo uso dos últimos dias, " : "") + "dá para <b>" + EST.fraseDias(s.dias) + "</b> · até por volta de " + dm(new Date(s.acabaEm)) + (s.cobreAteFim ? " · <b>suficiente até o fim do tratamento</b>" : ""));
+  else if (s.dias == null && s.nivel !== "zerado") l.push("Ainda não há aplicações suficientes para calcular quantos dias duram.");
+  if (s.perDay > 0 && s.nivel !== "parado") l.push("Uso: cerca de " + fmtNum(s.perDay, 1) + " UI por dia, contando " + fmtNum(m.frTeste || 0) + " UI de teste em cada aplicação");
+  if (it.quando) l.push("Atualizado em " + dmHm(new Date(it.quando)) + (it.por ? " por " + esc(nomeDe(it.por)) : ""));
+  const alertas = EST.alertasFrasco(m, ctx);
+  // o estoque pode estar "em dia" e mesmo assim haver frasco vencido: o selo não pode ficar verde
+  const urgente = s.nivel === "ok" && alertas.some(a => a.nivel === "bad");
+  const avisos = alertas.map(a => '<div class="notice ' + (a.nivel === "bad" ? "bad" : "atencao") + '">' + esc(a.texto) + "</div>").join("");
+  const k = ' data-key="' + esc(it.key) + '"';
+  return '<article class="card stk"><div class="hd"><b>' + esc(it.nome) + '</b><span class="chip ' + (urgente ? "bad" : CLASSE_NIVEL[s.nivel]) + '">' + esc(urgente ? "Atenção" : EST.ROTULO_NIVEL[s.nivel]) + "</span></div>" +
+    '<div class="rotulo">Frasco em uso</div>' + uso +
+    '<div class="rotulo">Fechados: ' + EST.contarFechados(lotes) + "</div>" + fechados + avisos +
+    l.map(x => '<div class="small muted">' + x + "</div>").join("") +
+    '<div class="btns wrap"><button class="btn primary sm" data-act="fr-troca" data-id="' + esc(m.id) + '">Troquei o frasco</button><button class="btn sm" data-act="est-entrada"' + k + '>Chegaram frascos</button><button class="btn sm" data-act="est-contagem"' + k + '>Ajustar</button><button class="btn sm" data-act="est-cfg"' + k + ">Configurar</button></div></article>";
+}
+
 function cardEstoque(it) {
+  if (it.frasco) return cardFrasco(it);
   const s = EST.situacao(it, ctxEst());
   const sup = it.tipo === "sup";
+  const auto = sup && it.raw.auto;
   const l = [];
   if (s.negativo) l.push('<b style="color:var(--bad)">A conta ficou negativa.</b> Provavelmente faltou registrar uma compra. Faça uma contagem.');
   if (s.nivel === "parado") l.push(s.parado === "suspenso" ? "Remédio suspenso: não está descontando." : "Tratamento encerrado.");
   else if (s.dias != null && s.qty > 0) {
     l.push((s.estimado ? "Pelo uso dos últimos dias, " : "") + "dá para <b>" + EST.fraseDias(s.dias) + "</b> · acaba por volta de " + dm(new Date(s.acabaEm)) + (s.cobreAteFim ? " · <b>suficiente até o fim do tratamento</b>" : ""));
   } else if (s.dias == null && s.nivel !== "zerado") {
-    l.push(sup ? "Anote os usos (botão “Usei”) ou informe o uso por dia em Configurar, para o app calcular quanto tempo dura." : "Ainda não há como calcular quantos dias duram.");
+    l.push(auto ? "O app calcula quanto tempo dura depois de alguns dias de registros." : sup ? "Anote os usos (botão “Usei”) ou informe o uso por dia em Configurar, para o app calcular quanto tempo dura." : "Ainda não há como calcular quantos dias duram.");
   }
   if (s.perDay > 0 && s.nivel !== "parado") l.push("Uso: cerca de " + fmtNum(s.perDay, 1) + " " + it.unidade + " por dia" + (s.provisorio ? " (poucos dias de dados)" : ""));
   if (it.quando) l.push("Atualizado em " + dmHm(new Date(it.quando)) + (it.por ? " por " + esc(nomeDe(it.por)) : ""));
+  if (auto) l.unshift("Sai sozinho: " + EST.ROTULO_AUTO[auto] + ".");
+  if (!sup && it.raw.kind === "insulina") l.push("Toque em Configurar para organizar por frascos, com validade e prazo depois de aberto.");
   const bot = '<button class="btn primary sm" data-act="est-entrada" data-key="' + esc(it.key) + '">Chegou mais</button>' +
-    (sup ? '<button class="btn sm" data-act="est-uso1" data-key="' + esc(it.key) + '">Usei 1</button><button class="btn sm" data-act="est-uso" data-key="' + esc(it.key) + '">Usei…</button>' : "") +
+    (sup && !auto ? '<button class="btn sm" data-act="est-uso1" data-key="' + esc(it.key) + '">Usei 1</button>' : "") +
+    (sup ? '<button class="btn sm" data-act="est-uso" data-key="' + esc(it.key) + '">' + (auto ? "Usei a mais…" : "Usei…") + "</button>" : "") +
     '<button class="btn sm" data-act="est-contagem" data-key="' + esc(it.key) + '">Contei</button>' +
     '<button class="btn sm" data-act="est-cfg" data-key="' + esc(it.key) + '">Configurar</button>';
   return '<article class="card stk"><div class="hd"><b>' + esc(it.nome) + '</b><span class="chip ' + CLASSE_NIVEL[s.nivel] + '">' + esc(EST.ROTULO_NIVEL[s.nivel]) + "</span></div>" +
@@ -689,8 +731,9 @@ function cardEstoque(it) {
 
 function textoMov(l) {
   const un = (() => { const [tp, id] = l.item.split(":"); const x = tp === "med" ? S.meds.find(m => m.id === id) : S.supplies.find(s => s.id === id); return x ? (x.stockUnit || x.unit || "") : ""; })();
-  const q = fmtNum(l.qty, 1);
-  const base = l.type === "entrada" ? "+" + q + " " + un + " · chegou" : l.type === "saida" ? "−" + q + " " + un + " · usou" : "contagem: " + q + " " + un + (l.delta ? " (ajuste " + (l.delta > 0 ? "+" : "−") + fmtNum(Math.abs(l.delta), 1) + ")" : "");
+  const q = fmtNum(l.qty, 1), u = l.un || un;
+  const base = l.acao === "troca" ? "trocou o frasco" + (l.qty > 0 ? " · sobra descartada: " + q + " UI" : "")
+    : l.type === "entrada" ? "+" + q + " " + u + " · chegou" : l.type === "saida" ? "−" + q + " " + u + " · usou" : "contagem: " + q + " " + u + (l.delta && !l.un ? " (ajuste " + (l.delta > 0 ? "+" : "−") + fmtNum(Math.abs(l.delta), 1) + ")" : "");
   return base + (l.note ? " · “" + l.note + "”" : "");
 }
 
@@ -698,9 +741,10 @@ function viewEstoque() {
   const hoje = dayStr(new Date());
   const itens = itensEst();
   const meds = itens.filter(i => i.tipo === "med").sort((a, b) => a.nome.localeCompare(b.nome));
-  const sups = itens.filter(i => i.tipo === "sup").sort((a, b) => a.nome.localeCompare(b.nome));
+  const todosSups = itens.filter(i => i.tipo === "sup").sort((a, b) => a.nome.localeCompare(b.nome));
+  const autos = todosSups.filter(i => i.raw.auto), sups = todosSups.filter(i => !i.raw.auto);
   const semControle = S.meds.filter(m => !m.stockOn && m.active !== false && (!m.end || m.end >= hoje)).sort((a, b) => a.name.localeCompare(b.name));
-  let h = '<div class="card"><h2>Estoque</h2><p class="muted small" style="margin:6px 0 0">Quanto ainda tem em casa e quando é hora de comprar. Os remédios descontam sozinhos a cada dose registrada; fraldas e outros itens você anota quando usa e quando chega mais.</p></div>';
+  let h = '<div class="card"><h2>Estoque</h2><p class="muted small" style="margin:6px 0 0">Quanto ainda tem em casa e quando é hora de comprar. Os remédios descontam sozinhos a cada dose registrada, e as tiras, lancetas e agulhas saem junto com as medições e aplicações. Fraldas e outros itens você anota quando usa.</p></div>';
   if (S.leitorOk) h += '<button class="btn primary" data-act="est-ler"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6v12M6.5 6v12M9 6v12M13 6v12M15.5 6v12M18 6v12M21 6v12"/></svg>Ler código de barras</button>';
   h += '<div class="sec-title"><h2>Remédios</h2><span class="small muted">' + meds.length + "</span></div>";
   h += meds.length ? meds.map(cardEstoque).join("") : '<div class="card empty"><b>Nenhum remédio com estoque controlado</b>Toque em “Controlar” em um remédio abaixo e informe quanto tem em casa.</div>';
@@ -708,10 +752,16 @@ function viewEstoque() {
     h += '<div class="card stack" style="gap:6px"><b>Sem controle de estoque</b>' + semControle.map(m =>
       '<div class="person"><span>' + esc(m.name) + ' <span class="muted small">' + esc(ehInsulina(m) ? textoDoseMed(m) : (m.dose || "")) + '</span></span><button class="btn sm" data-act="est-controlar" data-id="' + esc(m.id) + '">Controlar</button></div>').join("") + "</div>";
   }
+  h += '<div class="sec-title"><h2>Material que sai sozinho</h2><span class="small muted">' + autos.length + "</span></div>";
+  h += autos.length ? autos.map(cardEstoque).join("") : '<div class="card empty"><b>Tiras, lancetas e agulhas</b>Cadastre aqui para o app descontar sozinho a cada medição de glicose e a cada aplicação de insulina.</div>';
+  const falta = [["tiras", "glicemia", /tira/i, "Adicionar tiras"], ["lancetas", "glicemia", /lanceta/i, "Adicionar lancetas"], ["agulhas", "agulha", /agulha/i, "Adicionar agulhas"]]
+    .filter(([, auto, re]) => !autos.some(i => i.raw.auto === auto && re.test(i.nome)));
+  if (falta.length) h += '<div class="btns wrap">' + falta.map(([p, , , t]) => '<button class="btn" data-act="est-novo" data-preset="' + p + '">' + t + "</button>").join("") + "</div>" +
+    (sups.some(i => /tira|lanceta|agulha/i.test(i.nome)) ? '<p class="hint">Já cadastrou esse material antes? Toque em Configurar no item e escolha “Descontar sozinho”.</p>' : "");
   h += '<div class="sec-title"><h2>Fraldas e outros itens</h2><span class="small muted">' + sups.length + "</span></div>";
   h += sups.length ? sups.map(cardEstoque).join("") : '<div class="card empty"><b>Nenhum item cadastrado</b>Cadastre as fraldas para acompanhar quantas ainda tem e quando comprar.</div>';
   h += '<div class="btns wrap"><button class="btn primary" data-act="est-novo" data-preset="fralda">Adicionar fraldas</button><button class="btn" data-act="est-novo">Outro item</button></div>';
-  h += '<p class="hint">Exemplos de outros itens: tiras de glicemia, agulhas, lencinhos, luvas.</p>';
+  h += '<p class="hint">Exemplos de outros itens: lencinhos, luvas, algodão.</p>';
   const mov = S.log.slice(0, 15);
   if (mov.length) {
     h += '<div class="sec-title"><h2>Últimas movimentações</h2></div><ul class="rows">' + mov.map(l =>
@@ -726,8 +776,8 @@ function avisoCompras() {
   if (!lista.length) return "";
   return '<section class="buy" aria-label="Hora de comprar"><h2>Hora de comprar</h2>' + lista.map(({ it, s }) =>
     '<div class="it"><div class="nm"><b>' + esc(it.nome) + "</b><span>" +
-    (s.nivel === "zerado" ? "Acabou" : "Restam " + qtdTxt(it, s.qty) + (s.dias != null ? " · dá para " + EST.fraseDias(s.dias) : " · abaixo do mínimo")) +
-    '</span></div><button class="btn sm primary" data-act="est-entrada" data-key="' + esc(it.key) + '">Chegou mais</button></div>').join("") +
+    (s.nivel === "zerado" ? "Acabou" : (it.frasco ? plural(s.qty, "frasco fechado", "frascos fechados") : "Restam " + qtdTxt(it, s.qty)) + (s.dias != null ? " · dá para " + EST.fraseDias(s.dias) : it.frasco ? "" : " · abaixo do mínimo")) +
+    '</span></div><button class="btn sm primary" data-act="est-entrada" data-key="' + esc(it.key) + '">' + (it.frasco ? "Chegaram frascos" : "Chegou mais") + "</button></div>").join("") +
     '<button class="linkbtn" type="button" data-act="est-ver">Abrir o estoque</button></section>';
 }
 
@@ -746,6 +796,7 @@ const itemPorChave = k => itensEst().find(i => i.key === k);
 
 /** Entrada no estoque. Quando vem do código de barras, "opcoes" traz o código e o tamanho da embalagem. */
 function sheetEntrada(it, opcoes) {
+  if (it.frasco) return sheetFrascosChegaram(it.raw, opcoes);
   const o = opcoes || {};
   const pack = o.pack > 0 ? o.pack : it.pack;
   const pacote = o.codigo ? "Embalagens" : it.tipo === "med" ? "Caixas" : "Pacotes";
@@ -756,7 +807,7 @@ function sheetEntrada(it, opcoes) {
   openSheet("<h2>Chegou mais</h2>" +
     '<p class="muted" style="margin:0">' + esc(it.nome) + " · agora tem " + esc(qtdTxt(it, Math.max(0, it.qty))) + "</p>" +
     (o.codigo ? '<div class="notice info">Código ' + esc(o.codigo) + ' reconhecido. <button class="linkbtn" type="button" id="b-relink" style="padding:0;min-height:0">Não é este item</button></div>' : "") + campos +
-    (it.raw.kind === "insulina" ? '<p class="hint">Em unidades (UI): um refil de caneta tem 300 UI e um frasco de 10 mL tem 1000 UI.</p>' : "") +
+    (it.raw.kind === "insulina" ? '<p class="hint">Em unidades (UI): um frasco de caneta costuma ter 300 UI. Confira na embalagem.</p>' : "") +
     '<div class="stamp" id="tot"></div>' +
     '<label class="fld">Observação (opcional)<input id="f-note" type="text" maxlength="100" placeholder="Ex.: comprado na farmácia"></label>' +
     '<p class="err" id="f-err" role="alert"></p>' +
@@ -851,13 +902,16 @@ function sheetCodigoNovo(codigo, atual) {
     '<label class="fld">Unidade<span class="u">como contar: fraldas, tiras, caixas</span><input id="f-un" type="text" maxlength="20" value="unidades"></label></div>' +
     '<div id="w-med" class="stack" style="gap:16px" hidden><label class="fld">Quanto já tinha em casa<span class="u">sem contar o que chegou agora</span><input id="f-tinha" type="number" inputmode="decimal" min="0" value="0"></label>' +
     '<label class="fld" id="w-pd">Quanto sai a cada dose<span class="u">use 0,5 para meio comprimido</span><input id="f-pd" type="number" inputmode="decimal" min="0.1" step="0.5" value="1"></label></div>' +
-    '<div class="fields"><label class="fld">Vêm nesta embalagem<span class="u">unidades, comprimidos, ml…</span><input class="big" id="f-pk" type="number" inputmode="decimal" min="1"></label>' +
-    '<label class="fld">Chegaram<span class="u">embalagens (0 = só salvar o código)</span><input class="big" id="f-cx" type="number" inputmode="numeric" min="0" step="1" value="1"></label></div>' +
+    '<div class="fields"><label class="fld">Vêm nesta embalagem<span class="u" id="u-pk">unidades, comprimidos, ml…</span><input class="big" id="f-pk" type="number" inputmode="decimal" min="1"></label>' +
+    '<label class="fld" id="w-cx">Chegaram<span class="u">embalagens (0 = só salvar o código)</span><input class="big" id="f-cx" type="number" inputmode="numeric" min="0" step="1" value="1"></label></div>' +
     '<div class="stamp" id="tot"></div>' +
+    '<p class="hint" id="h-fr" hidden>Depois de salvar o código, o app pede a validade dos frascos.</p>' +
     '<p class="hint">Remédio que não aparece na lista precisa ser cadastrado antes, na aba Remédios.</p>' +
     '<p class="err" id="f-err" role="alert"></p>' +
     '<div class="btns"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="save">Salvar</button></div>');
   const remedioSem = v => semControle.find(m => EST.chaveMed(m.id) === v);
+  /** Insulina controlada por frasco (ou que vai passar a ser). */
+  const porFrasco = v => { const m = remedioSem(v), it = itemPorChave(v); return !!((m && ehInsulina(m)) || (it && it.frasco)); };
   const mostrar = () => {
     const el = $("#tot"); if (!el) return;
     const t = (numVal("f-pk") || 0) * (numVal("f-cx") || 0);
@@ -867,14 +921,24 @@ function sheetCodigoNovo(codigo, atual) {
   $("#f-alvo").onchange = () => {
     const v = $("#f-alvo").value, m = remedioSem(v), it = itemPorChave(v);
     $("#w-novo").hidden = v !== "novo";
-    $("#w-med").hidden = !m;
-    if (m) { $("#w-pd").hidden = ehInsulina(m); $("#f-pd").value = porDosePadrao(m); }
+    const fr = porFrasco(v);
+    $("#w-med").hidden = !m || fr;
+    if (m && !fr) { $("#w-pd").hidden = false; $("#f-pd").value = porDosePadrao(m); }
+    $("#u-pk").textContent = fr ? "frascos" : "unidades, comprimidos, ml…";
+    $("#w-cx").hidden = fr; $("#tot").hidden = fr; $("#h-fr").hidden = !fr;
     if (it && it.pack > 0 && !$("#f-pk").value) $("#f-pk").value = it.pack;
     mostrar();
   };
   $("#save").onclick = () => {
     const v = $("#f-alvo").value, pk = numVal("f-pk"), cx = numVal("f-cx");
     if (!v) return setErr("Escolha de que item é este código.");
+    if (porFrasco(v)) {
+      if (!(pk >= 1 && pk <= 20 && Number.isInteger(pk))) return setErr("Informe quantos frascos vêm na embalagem (de 1 a 20).");
+      const ins = remedioSem(v) || itemPorChave(v).raw;
+      setDoc(doc(db, "barcodes", codigo), { item: v, pack: pk, name: ins.name, by: S.uid, createdAt: serverTimestamp() }).catch(() => toast("Não foi possível salvar o código."));
+      closeSheet();
+      return ins.frOn ? sheetFrascosChegaram(ins, { codigo, pack: pk }) : sheetFrascoConfig(ins);
+    }
     if (!(pk >= 1 && pk <= 100000)) return setErr("Informe quantas unidades vêm na embalagem.");
     if (!(cx >= 0 && cx <= 1000)) return setErr("Informe quantas embalagens chegaram (pode ser zero).");
     const total = Math.round(pk * cx * 100) / 100;
@@ -898,9 +962,8 @@ function sheetCodigoNovo(codigo, atual) {
       nome = med.name;
       const tinha = numVal("f-tinha"), pd = numVal("f-pd");
       if (!(tinha >= 0 && tinha <= 100000)) return setErr("Informe quanto já tinha em casa (pode ser zero).");
-      if (!ehInsulina(med) && !(pd > 0)) return setErr("Informe quanto sai a cada dose.");
-      const dados = Object.assign({ stockOn: true, stockQty: tinha + total, stockUnit: med.stockUnit || unidadePadrao(med), pack: pk, alertDays: med.alertDays || 7 }, marca);
-      if (!ehInsulina(med)) dados.perDose = pd;
+      if (!(pd > 0)) return setErr("Informe quanto sai a cada dose.");
+      const dados = Object.assign({ stockOn: true, stockQty: tinha + total, stockUnit: med.stockUnit || unidadePadrao(med), pack: pk, alertDays: med.alertDays || 7, perDose: pd }, marca);
       b.update(doc(db, "meds", med.id), dados);
       anotar(chave, "contagem", tinha, "início do controle");
       if (total > 0) anotar(chave, "entrada", total, "código de barras");
@@ -917,6 +980,7 @@ function sheetCodigoNovo(codigo, atual) {
 }
 
 function sheetContagem(it) {
+  if (it.frasco) return sheetFrascoAjuste(it.raw);
   openSheet("<h2>Contei o que tem</h2>" +
     '<p class="muted" style="margin:0">' + esc(it.nome) + ". O app calcula que tem " + esc(qtdTxt(it, Math.max(0, it.qty))) + ". Conte o que está de fato em casa e informe aqui para corrigir.</p>" +
     '<label class="fld">Quanto tem agora<span class="u">' + esc(it.unidade) + '</span><input class="big" id="f-av" type="number" inputmode="decimal" min="0" value="' + esc(Math.max(0, Math.round(it.qty * 100) / 100)) + '" autofocus></label>' +
@@ -957,12 +1021,21 @@ function camposAlerta(it) {
   return '<div class="fields"><label class="fld">Avisar quando faltarem<span class="u">dias de estoque</span><input id="f-ad" type="number" inputmode="numeric" min="1" max="90" value="' + esc(o.alertDays != null ? o.alertDays : 7) + '"></label></div>';
 }
 
+const PRESETS = {
+  fralda: { titulo: "Adicionar fraldas", nome: "Fraldas", unidade: "fraldas", auto: "" },
+  tiras: { titulo: "Adicionar tiras", nome: "Tiras de glicemia", unidade: "tiras", auto: "glicemia" },
+  lancetas: { titulo: "Adicionar lancetas", nome: "Lancetas de segurança", unidade: "lancetas", auto: "glicemia" },
+  agulhas: { titulo: "Adicionar agulhas", nome: "Agulhas da caneta", unidade: "agulhas", auto: "agulha" }
+};
 function sheetItem(x, preset) {
   const edit = !!x;
-  const fr = !edit && preset === "fralda";
-  openSheet("<h2>" + (edit ? "Configurar item" : fr ? "Adicionar fraldas" : "Adicionar item") + "</h2>" +
-    '<label class="fld">Nome<span class="u">Ex.: Fraldas G, Fraldas noturnas, Tiras de glicemia</span><input id="f-name" type="text" maxlength="60" value="' + esc(edit ? x.name : fr ? "Fraldas" : "") + '" autofocus></label>' +
-    '<label class="fld">Unidade<span class="u">como contar: fraldas, tiras, caixas</span><input id="f-un" type="text" maxlength="20" value="' + esc(edit ? x.unit : fr ? "fraldas" : "unidades") + '"></label>' +
+  const pre = (!edit && PRESETS[preset]) || { titulo: "Adicionar item", nome: "", unidade: "unidades", auto: "" };
+  const auto = edit ? x.auto || "" : pre.auto;
+  const opAuto = (v, t) => '<option value="' + v + '"' + (auto === v ? " selected" : "") + ">" + t + "</option>";
+  openSheet("<h2>" + (edit ? "Configurar item" : pre.titulo) + "</h2>" +
+    '<label class="fld">Nome<span class="u">Ex.: Fraldas G, Fraldas noturnas, Tiras de glicemia</span><input id="f-name" type="text" maxlength="60" value="' + esc(edit ? x.name : pre.nome) + '" autofocus></label>' +
+    '<label class="fld">Unidade<span class="u">como contar: fraldas, tiras, caixas</span><input id="f-un" type="text" maxlength="20" value="' + esc(edit ? x.unit : pre.unidade) + '"></label>' +
+    '<label class="fld">Descontar sozinho<span class="u">se houver duas marcas do mesmo material, ligue só uma</span><select id="f-auto">' + opAuto("", "Não: anotar o uso à mão") + opAuto("glicemia", "1 a cada medição de glicose") + opAuto("agulha", "1 na 1ª aplicação do dia de cada insulina") + "</select></label>" +
     (edit ? "" : '<label class="fld">Quanto tem agora<span class="u">conte o que está em casa</span><input class="big" id="f-q" type="number" inputmode="decimal" min="0" value="0"></label>') +
     '<div class="fields"><label class="fld">Pacote com<span class="u">opcional, unidades</span><input id="f-pk" type="number" inputmode="numeric" min="0" value="' + esc(edit ? x.pack || "" : "") + '"></label>' +
     '<label class="fld">Uso por dia<span class="u">opcional, estimativa</span><input id="f-pd" type="number" inputmode="decimal" min="0" step="0.5" value="' + esc(edit ? x.perDay || "" : "") + '"></label></div>' +
@@ -978,7 +1051,7 @@ function sheetItem(x, preset) {
     const pk = numVal("f-pk"), pd = numVal("f-pd"), ad = numVal("f-ad"), mn = numVal("f-mn");
     if (!nome) { setErr("Informe o nome."); return null; }
     if (!(ad >= 1 && ad <= 90)) { setErr("Informe de 1 a 90 dias para o aviso."); return null; }
-    return { name: nome, unit: un, pack: isNaN(pk) ? 0 : Math.round(pk), perDay: isNaN(pd) ? 0 : pd, alertDays: Math.round(ad), minQty: isNaN(mn) ? 0 : Math.round(mn) };
+    return { name: nome, unit: un, pack: isNaN(pk) ? 0 : Math.round(pk), perDay: isNaN(pd) ? 0 : pd, alertDays: Math.round(ad), minQty: isNaN(mn) ? 0 : Math.round(mn), auto: $("#f-auto").value };
   };
   $("#save").onclick = () => {
     const d = lerCampos(); if (!d) return;
@@ -1003,27 +1076,27 @@ function porDosePadrao(m) {
   return r ? Number(r[1].replace(",", ".")) : 1;
 }
 function sheetControleMed(m) {
-  const on = !!m.stockOn, ins = ehInsulina(m);
+  if (ehInsulina(m)) return sheetFrascoConfig(m);
+  const on = !!m.stockOn;
   openSheet("<h2>" + (on ? "Configurar estoque" : "Controlar estoque") + "</h2>" +
-    '<p class="muted" style="margin:0">' + esc(m.name) + (ins ? " · a cada aplicação o app desconta as unidades aplicadas." : " · a cada dose registrada o app desconta do estoque.") + "</p>" +
+    '<p class="muted" style="margin:0">' + esc(m.name) + " · a cada dose registrada o app desconta do estoque.</p>" +
     (on ? "" : '<label class="fld">Quanto tem em casa agora<span class="u" id="u-q"></span><input class="big" id="f-q" type="number" inputmode="decimal" min="0" autofocus></label>') +
     '<label class="fld">Contado em<span class="u">comprimidos, ml, UI…</span><input id="f-un" type="text" maxlength="20" value="' + esc(m.stockUnit || unidadePadrao(m)) + '"></label>' +
-    (ins ? "" : '<label class="fld">Quanto sai a cada dose<span class="u">use 0,5 para meio comprimido</span><input id="f-pd" type="number" inputmode="decimal" min="0.1" step="0.5" value="' + esc(m.perDose || porDosePadrao(m)) + '"></label>') +
+    '<label class="fld">Quanto sai a cada dose<span class="u">use 0,5 para meio comprimido</span><input id="f-pd" type="number" inputmode="decimal" min="0.1" step="0.5" value="' + esc(m.perDose || porDosePadrao(m)) + '"></label>' +
     '<label class="fld">Caixa ou frasco com<span class="u">opcional: facilita registrar compras</span><input id="f-pk" type="number" inputmode="numeric" min="0" value="' + esc(m.pack || "") + '"></label>' +
     camposAlerta(m) +
     '<p class="hint">Comprar com antecedência: o aviso aparece quando faltar esse número de dias.</p>' +
     '<p class="err" id="f-err" role="alert"></p>' +
     '<div class="btns"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="save">Salvar</button></div>' +
     (on ? '<button class="btn" id="stop">Parar de controlar este remédio</button>' : ""));
-  if ($("#u-q")) $("#u-q").textContent = ins ? "em UI: um refil de caneta tem 300 UI e um frasco de 10 mL tem 1000 UI" : "conte os comprimidos, gotas ou ml que estão em casa";
+  if ($("#u-q")) $("#u-q").textContent = "conte os comprimidos, gotas ou ml que estão em casa";
   $("#save").onclick = () => {
     const un = $("#f-un").value.trim() || unidadePadrao(m);
     const ad = numVal("f-ad"), pk = numVal("f-pk");
-    const pd = ins ? NaN : numVal("f-pd");
-    if (!ins && !(pd > 0)) return setErr("Informe quanto sai a cada dose.");
+    const pd = numVal("f-pd");
+    if (!(pd > 0)) return setErr("Informe quanto sai a cada dose.");
     if (!(ad >= 1 && ad <= 90)) return setErr("Informe de 1 a 90 dias para o aviso.");
-    const d = { stockOn: true, stockUnit: un, pack: isNaN(pk) ? 0 : Math.round(pk), alertDays: Math.round(ad) };
-    if (!ins) d.perDose = pd;
+    const d = { stockOn: true, stockUnit: un, pack: isNaN(pk) ? 0 : Math.round(pk), alertDays: Math.round(ad), perDose: pd };
     if (on) return guardado(() => updateDoc(doc(db, "meds", m.id), d), "Estoque configurado");
     const q = numVal("f-q");
     if (isNaN(q) || q < 0 || q > 100000) return setErr("Informe quanto tem em casa agora (pode ser zero).");
@@ -1154,7 +1227,7 @@ function render() {
   });
   const n = pendentes().length;
   const dot = $("#dot"); dot.hidden = !n; dot.textContent = n;
-  const nc = compras().length;
+  const nc = new Set(compras().map(x => x.it.key).concat(S.meds.filter(m => EST.alertasFrasco(m, ctxEst()).some(a => a.nivel === "bad")).map(m => EST.chaveMed(m.id)))).size;
   const dot2 = $("#dot2"); dot2.hidden = !nc; dot2.textContent = nc;
   document.title = (n ? "(" + n + ") " : "") + "Cuidados da Vó";
   let h = "";
@@ -1169,17 +1242,48 @@ function render() {
 }
 
 /* ---------- registros ---------- */
-function registrarDose(med, sched, extra) {
+function gravarMaterial(b, usados) {
+  usados.forEach(x => b.update(doc(db, "supplies", x.id), { stockQty: increment(-x.qty), stockAt: serverTimestamp(), stockBy: S.uid }));
+}
+function anotarTroca(b, med, sobra) {
+  b.set(doc(collection(db, "stockLog")), { item: EST.chaveMed(med.id), type: "saida", qty: sobra, delta: -sobra, un: "UI", acao: "troca", by: S.uid, ts: serverTimestamp() });
+}
+/** O que a dose tira do estoque do remédio (null se ele não é controlado). */
+function planoDaDose(med, dose, opts) {
+  if (!med.stockOn) return null;
+  const marca = { stockAt: serverTimestamp(), stockBy: S.uid };
+  if (med.frOn) {
+    const teste = opts.teste != null ? opts.teste : Number(med.frTeste) || 0;
+    const gasto = (Number(dose.units) || 0) + teste;
+    if (opts.troca) {
+      const t = EST.trocarFrasco(med, opts.troca.indice, dayStr(new Date()));
+      const frTroca = Date.now();
+      return { baixa: gasto, teste, frId: frTroca, restam: t.dados.frQty - gasto, sobra: t.sobra, dados: Object.assign({}, t.dados, { frQty: t.dados.frQty - gasto, frTroca }, marca) };
+    }
+    return { baixa: gasto, teste, frId: med.frTroca || 0, restam: (Number(med.frQty) || 0) - gasto, dados: Object.assign({ frQty: increment(-gasto) }, marca) };
+  }
+  const gasto = consumoDaDose(med, dose);
+  if (!(gasto > 0)) return null;
+  return { baixa: gasto, restam: (Number(med.stockQty) || 0) - gasto, dados: Object.assign({ stockQty: increment(-gasto) }, marca) };
+}
+function registrarDose(med, sched, extra, opts) {
+  opts = opts || {};
   const base = { type: "dose", medId: med.id, medName: med.name, kind: med.kind || "outro", doseText: textoDoseMed(med), by: S.uid, ts: serverTimestamp() };
   if (sched) base.sched = sched;
   Object.assign(base, extra || {});
   const ref = sched ? doc(db, "entries", "dose_" + med.id + "_" + sched.replace(/[-:]/g, "")) : doc(collection(db, "entries"));
-  const gasto = consumoDaDose(med, base);
-  if (!med.stockOn || !(gasto > 0)) return setDoc(ref, base);
-  // Dose e desconto do estoque entram juntos. Se a dose já foi registrada por outra pessoa, nada é descontado.
+  const plano = planoDaDose(med, base, opts), usados = opts.mat || [];
+  if (!plano && !usados.length) return setDoc(ref, base);
+  // Dose e descontos entram juntos. Se a dose já foi registrada por outra pessoa, nada é descontado.
   const b = writeBatch(db);
+  if (plano) {
+    base.baixa = plano.baixa;
+    if (plano.frId != null) { base.frId = plano.frId; base.teste = plano.teste; }
+    b.update(doc(db, "meds", med.id), plano.dados);
+    if (opts.troca) anotarTroca(b, med, plano.sobra);
+  }
+  if (usados.length) { base.mat = usados; gravarMaterial(b, usados); }
   b.set(ref, base);
-  b.update(doc(db, "meds", med.id), { stockQty: increment(-gasto), stockAt: serverTimestamp(), stockBy: S.uid });
   return b.commit();
 }
 function consumoDaDose(med, dose) {
@@ -1187,13 +1291,233 @@ function consumoDaDose(med, dose) {
   return med.perDose > 0 ? med.perDose : 1;
 }
 /** Texto "restam X" para depois de registrar uma dose. */
-function restamApos(med, dose) {
-  if (!med.stockOn) return "";
-  const q = Math.max(0, (Number(med.stockQty) || 0) - consumoDaDose(med, dose || {}));
-  return " · restam " + fmtNum(q) + " " + (med.stockUnit || "unidades");
+function restamApos(med, dose, opts) {
+  const p = planoDaDose(med, dose || {}, opts || {});
+  if (!p) return "";
+  const q = fmtNum(Math.max(0, p.restam));
+  return med.frOn ? " · restam cerca de " + q + " UI no frasco" : " · restam " + q + " " + (med.stockUnit || "unidades");
+}
+
+/* ---------- material que sai junto com o registro ---------- */
+function linhaPasso(chave, nome, sub, valor) {
+  return '<div class="passo" data-passo="' + esc(chave) + '"><span><b>' + esc(nome) + "</b><small>" + esc(sub) + '</small></span><div><button type="button" class="btn sm" data-step="-1" aria-label="Menos: ' + esc(nome) + '">−</button><output>' + valor + '</output><button type="button" class="btn sm" data-step="1" aria-label="Mais: ' + esc(nome) + '">+</button></div></div>';
+}
+const linhasMaterial = lista => lista.map(x => linhaPasso(x.id, x.nome, "em casa: " + fmtNum(x.tem) + " " + x.un, x.qty)).join("");
+const lerPasso = chave => { const o = document.querySelector('#panel [data-passo="' + chave + '"] output'); return o ? Number(o.textContent) : 0; };
+const materialEscolhido = lista => lista.map(x => ({ id: x.id, nome: x.nome, qty: lerPasso(x.id) })).filter(x => x.qty > 0 && S.supplies.some(s => s.id === x.id));
+function registrarMedicao(data, usados) {
+  const ref = doc(collection(db, "entries"));
+  if (!usados.length) return setDoc(ref, data);
+  const b = writeBatch(db);
+  b.set(ref, Object.assign(data, { mat: usados }));
+  gravarMaterial(b, usados);
+  return b.commit();
+}
+
+/* ---------- frascos de insulina ---------- */
+const MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+function campoValidade(val, soMes) {
+  const [a, m, d] = val ? val.split("-") : ["", "", ""];
+  const atual = new Date().getFullYear();
+  const anos = []; for (let y = atual - 1; y <= atual + 8; y++) anos.push(String(y));
+  if (a && !anos.includes(a)) anos.unshift(a);
+  const op = (v, t, sel) => '<option value="' + v + '"' + (sel ? " selected" : "") + ">" + t + "</option>";
+  return '<div class="validade"><label class="fld">Dia<span class="u">se houver</span><input type="number" inputmode="numeric" min="1" max="31" data-d value="' + (val && !soMes ? Number(d) : "") + '"></label>' +
+    '<label class="fld">Mês<span class="u">validade</span><select data-m>' + op("", "—") + MESES.map((n, i) => { const v = String(i + 1).padStart(2, "0"); return op(v, v + " " + n, v === m); }).join("") + "</select></label>" +
+    '<label class="fld">Ano<span class="u">validade</span><select data-a>' + op("", "—") + anos.map(y => op(y, y, y === a)).join("") + "</select></label></div>";
+}
+/** null = em branco; false = data que não existe; senão {val, mes}. */
+function lerValidade(raiz) {
+  const d = raiz.querySelector("[data-d]").value.trim(), m = raiz.querySelector("[data-m]").value, a = raiz.querySelector("[data-a]").value;
+  if (!d && !m && !a) return null;
+  return EST.validadeDe(d, m, a) || false;
+}
+function linhaLote(l) {
+  return '<div class="lote" data-lote><label class="fld">Quantos frascos<input type="number" inputmode="numeric" min="0" max="200" step="1" data-n value="' + (l ? l.n : "") + '"></label>' + campoValidade(l && l.val, l && l.mes) + "</div>";
+}
+function lerLotes() {
+  let lotes = [];
+  for (const el of document.querySelectorAll("#panel [data-lote]")) {
+    const txt = el.querySelector("[data-n]").value.trim(), n = txt === "" ? 0 : Number(txt), v = lerValidade(el);
+    if (!Number.isInteger(n) || n < 0 || n > 200) return { erro: "Confira a quantidade de frascos fechados." };
+    if (n === 0) continue;
+    if (!v) return { erro: "Informe o mês e o ano da validade dos frascos fechados." };
+    lotes = EST.somarLote(lotes, v, n);
+  }
+  return { lotes };
+}
+/** Campos do frasco em uso e dos fechados, usados no começo do controle e na conferência. */
+function camposFrascos(m) {
+  const novo = !m.frOn, tem = novo || !!m.frEm;
+  return '<div class="sect"><label class="marcar"><input type="checkbox" id="f-tem"' + (tem ? " checked" : "") + "><span>Há um frasco em uso na caneta</span></label>" +
+    '<div id="w-aberto" class="stack" style="gap:12px"' + (tem ? "" : " hidden") + ">" +
+    '<div class="fields"><label class="fld">Aberto em<span class="u">dia da troca</span><input id="f-em" type="date" max="' + dayStr(new Date()) + '" value="' + esc(m.frEm || dayStr(new Date())) + '"></label>' +
+    '<label class="fld">Quanto resta<span class="u">UI, veja na escala</span><input id="f-resta" type="number" inputmode="decimal" min="0" value="' + (m.frEm ? Math.max(0, Math.round(m.frQty || 0)) : "") + '"></label></div>' +
+    '<div class="rotulo">Validade deste frasco (opcional)</div><div id="w-valab">' + campoValidade(m.frVal, false) + "</div></div></div>" +
+    '<div class="sect"><b>Frascos fechados em casa</b><div id="w-lotes" class="stack" style="gap:12px">' + ((m.frLotes && m.frLotes.length) ? m.frLotes.map(linhaLote).join("") : linhaLote()) + "</div>" +
+    '<button type="button" class="btn sm" id="b-lote" style="align-self:flex-start">Adicionar outra validade</button></div>';
+}
+function ligarCamposFrascos() {
+  $("#f-tem").onchange = () => { $("#w-aberto").hidden = !$("#f-tem").checked; };
+  $("#b-lote").onclick = () => $("#w-lotes").insertAdjacentHTML("beforeend", linhaLote());
+}
+function lerCamposFrascos(cap) {
+  const d = { frEm: null, frQty: 0, frVal: null };
+  if ($("#f-tem").checked) {
+    const em = $("#f-em").value, resta = numVal("f-resta"), v = lerValidade($("#w-valab"));
+    if (!em || em > dayStr(new Date())) return { erro: "Informe quando o frasco em uso foi aberto." };
+    if (!(resta >= 0 && resta <= cap)) return { erro: "Informe quanto resta no frasco em uso (de 0 a " + fmtNum(cap) + " UI)." };
+    if (v === false) return { erro: "Confira a validade do frasco em uso." };
+    Object.assign(d, { frEm: em, frQty: resta, frVal: v ? v.val : null });
+  }
+  const l = lerLotes();
+  if (l.erro) return l;
+  d.frLotes = l.lotes;
+  return { dados: d };
+}
+function sheetFrascoConfig(m) {
+  const novo = !m.frOn;
+  openSheet("<h2>" + (novo ? "Organizar por frascos" : "Configurar insulina") + "</h2>" +
+    '<p class="muted" style="margin:0">' + esc(m.name) + (novo ? ". Cada aplicação desconta a dose e o teste da caneta do frasco em uso." : "") + "</p>" +
+    '<div class="fields"><label class="fld">UI em cada frasco<span class="u">veja na embalagem</span><input id="f-cap" type="number" inputmode="numeric" min="50" max="1000" value="' + esc(m.frCap || 300) + '"></label>' +
+    '<label class="fld">Teste da caneta<span class="u">UI por aplicação</span><input id="f-teste" type="number" inputmode="decimal" min="0" max="20" step="0.5" value="' + esc(m.frTeste != null ? m.frTeste : 3) + '"></label></div>' +
+    '<label class="fld">Dias de uso depois de aberto<span class="u">o que diz a bula ou o farmacêutico para esta insulina</span><input id="f-dias" type="number" inputmode="numeric" min="1" max="120" value="' + esc(m.frDias || "") + '"></label>' +
+    camposAlerta(m) +
+    (novo ? camposFrascos(m) : '<p class="hint">Para corrigir quanto tem em casa, use “Ajustar” no estoque.</p>') +
+    '<p class="err" id="f-err" role="alert"></p>' +
+    '<div class="btns"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="save">Salvar</button></div>' +
+    (m.stockOn ? '<button class="btn" id="stop">Parar de controlar este remédio</button>' : ""));
+  if (novo) ligarCamposFrascos();
+  $("#save").onclick = () => {
+    const cap = numVal("f-cap"), teste = numVal("f-teste"), dias = numVal("f-dias"), ad = numVal("f-ad");
+    if (!(cap >= 50 && cap <= 1000)) return setErr("Informe quantas UI vêm em cada frasco.");
+    if (!(teste >= 0 && teste <= 20)) return setErr("Informe as unidades do teste da caneta (pode ser zero).");
+    if (!(dias >= 1 && dias <= 120)) return setErr("Informe por quantos dias o frasco pode ser usado depois de aberto.");
+    if (!(ad >= 1 && ad <= 90)) return setErr("Informe de 1 a 90 dias para o aviso.");
+    const d = { frCap: Math.round(cap), frTeste: teste, frDias: Math.round(dias), alertDays: Math.round(ad) };
+    if (!novo) return guardado(() => updateDoc(doc(db, "meds", m.id), d), "Insulina configurada");
+    const f = lerCamposFrascos(d.frCap);
+    if (f.erro) return setErr(f.erro);
+    Object.assign(d, f.dados, { stockOn: true, frOn: true, stockUnit: "UI", frTroca: Date.now(), stockAt: serverTimestamp(), stockBy: S.uid });
+    const n = EST.contarFechados(d.frLotes);
+    guardado(() => {
+      const b = writeBatch(db);
+      b.update(doc(db, "meds", m.id), d);
+      b.set(doc(collection(db, "stockLog")), { item: EST.chaveMed(m.id), type: "contagem", qty: n, delta: 0, un: "frascos fechados", by: S.uid, ts: serverTimestamp(), note: "início do controle por frascos" });
+      return b.commit();
+    }, "Frascos organizados");
+  };
+  if ($("#stop")) $("#stop").onclick = () => guardado(() => updateDoc(doc(db, "meds", m.id), { stockOn: false, frOn: false }), "Estoque deste remédio não é mais controlado");
+}
+function sheetFrascoAjuste(m) {
+  openSheet("<h2>Ajustar frascos</h2>" +
+    '<p class="muted" style="margin:0">' + esc(m.name) + ". Confira o que há de fato na caneta e na geladeira.</p>" +
+    camposFrascos(m) +
+    '<p class="hint">Para tirar um lote (descartado ou vencido), deixe a quantidade em zero.</p>' +
+    '<p class="err" id="f-err" role="alert"></p>' +
+    '<div class="btns"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="save">Salvar</button></div>');
+  ligarCamposFrascos();
+  $("#save").onclick = () => {
+    const atual = S.meds.find(x => x.id === m.id) || m;
+    const f = lerCamposFrascos(atual.frCap);
+    if (f.erro) return setErr(f.erro);
+    const d = Object.assign(f.dados, { stockAt: serverTimestamp(), stockBy: S.uid });
+    if (d.frEm !== (atual.frEm || null)) d.frTroca = Date.now(); // outro frasco: doses antigas não voltam para ele
+    const n = EST.contarFechados(d.frLotes);
+    guardado(() => {
+      const b = writeBatch(db);
+      b.update(doc(db, "meds", m.id), d);
+      b.set(doc(collection(db, "stockLog")), { item: EST.chaveMed(m.id), type: "contagem", qty: n, delta: 0, un: "frascos fechados", by: S.uid, ts: serverTimestamp(), note: d.frEm ? "no frasco em uso: " + fmtNum(d.frQty) + " UI" : "sem frasco em uso" });
+      return b.commit();
+    }, "Frascos conferidos");
+  };
+}
+function sheetFrascosChegaram(m, opcoes) {
+  const o = opcoes || {};
+  const pack = o.pack > 0 && o.pack <= 20 ? o.pack : 0;
+  openSheet("<h2>Chegaram frascos</h2>" +
+    '<p class="muted" style="margin:0">' + esc(m.name) + " · há " + plural(EST.contarFechados(m.frLotes), "frasco fechado", "frascos fechados") + "</p>" +
+    (o.codigo ? '<div class="notice info">Código ' + esc(o.codigo) + ' reconhecido. <button class="linkbtn" type="button" id="b-relink" style="padding:0;min-height:0">Não é este item</button></div>' : "") +
+    '<label class="fld">Quantos frascos chegaram<span class="u">' + (pack ? "a embalagem lida vem com " + fmtNum(pack) : "com a mesma validade") + '</span><input class="big" id="f-n" type="number" inputmode="numeric" min="1" max="200" step="1"' + (pack ? ' value="' + pack + '"' : " autofocus") + "></label>" +
+    '<div class="rotulo">Validade na embalagem</div><div id="w-valn">' + campoValidade() + "</div>" +
+    '<p class="hint">Se vieram validades diferentes, registre uma de cada vez.</p>' +
+    '<p class="err" id="f-err" role="alert"></p>' +
+    '<div class="btns"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="save">Registrar</button></div>');
+  if ($("#b-relink")) $("#b-relink").onclick = () => sheetCodigoNovo(o.codigo, EST.chaveMed(m.id));
+  $("#save").onclick = () => {
+    const n = numVal("f-n"), v = lerValidade($("#w-valn"));
+    if (!(n >= 1 && n <= 200 && Number.isInteger(n))) return setErr("Informe quantos frascos chegaram.");
+    if (!v) return setErr("Informe o mês e o ano da validade.");
+    if (v.val < dayStr(new Date())) return setErr("Essa validade já passou. Confira a embalagem.");
+    const atual = S.meds.find(x => x.id === m.id) || m;
+    guardado(() => {
+      const b = writeBatch(db);
+      b.update(doc(db, "meds", m.id), { frLotes: EST.somarLote(atual.frLotes, v, n), stockAt: serverTimestamp(), stockBy: S.uid });
+      b.set(doc(collection(db, "stockLog")), { item: EST.chaveMed(m.id), type: "entrada", qty: n, delta: n, un: n === 1 ? "frasco" : "frascos", by: S.uid, ts: serverTimestamp(), note: "validade " + EST.textoValidade(v.val, v.mes) });
+      return b.commit();
+    }, "Frascos registrados");
+  };
+}
+/** Opções de onde saiu o frasco novo; vem marcado o que vence primeiro. */
+function opcoesLote(m) {
+  const hoje = dayStr(new Date()), sug = EST.loteSugerido(m.frLotes, hoje);
+  return (m.frLotes || []).map((l, i) => '<option value="' + i + '"' + (i === sug ? " selected" : "") + ">Validade " + EST.textoValidade(l.val, l.mes) + " · " + plural(l.n, "fechado", "fechados") + (l.val < hoje ? " (vencido)" : "") + "</option>").join("") +
+    '<option value="-1"' + (sug < 0 ? " selected" : "") + ">Um que não está anotado</option>";
+}
+function loteEscolhido(m) {
+  const i = Number($("#f-lote").value), l = (m.frLotes || [])[i];
+  if (l && l.val < dayStr(new Date())) return { erro: "Esse frasco está vencido: não use. Escolha outro." };
+  return { indice: l ? i : -1 };
+}
+function sheetTroca(m) {
+  const hoje = dayStr(new Date()), resta = Math.max(0, Math.round(m.frQty || 0));
+  openSheet("<h2>Troquei o frasco</h2>" +
+    '<p class="muted" style="margin:0">' + esc(m.name) + "</p>" +
+    (m.frEm ? '<div class="notice">O frasco anterior, aberto em ' + diaCurto(m.frEm) + (resta > 0 ? ", ainda tinha cerca de <b>" + fmtNum(resta) + " UI</b> pela conta. Essa sobra sai do estoque." : " sai de uso.") + "</div>" : "") +
+    '<label class="fld">De onde saiu o novo<span class="u">use primeiro o que vence antes</span><select id="f-lote">' + opcoesLote(m) + "</select></label>" +
+    '<label class="fld">Aberto em<input id="f-em" type="date" max="' + hoje + '" value="' + hoje + '"></label>' +
+    '<div class="stamp" id="tot"></div>' +
+    '<p class="err" id="f-err" role="alert"></p>' +
+    '<div class="btns"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="save">Confirmar troca</button></div>');
+  const mostrar = () => {
+    const el = $("#tot"); if (!el) return;
+    const em = $("#f-em").value, l = (m.frLotes || [])[Number($("#f-lote").value)];
+    el.textContent = em ? "Novo frasco: " + fmtNum(m.frCap) + " UI · usar até " + diaCurto(EST.descarteFrasco({ frEm: em, frDias: m.frDias, frVal: l ? l.val : null })) + ". Anote a data no frasco." : "Informe a data.";
+  };
+  $("#panel").oninput = $("#panel").onchange = mostrar; mostrar();
+  $("#save").onclick = () => {
+    const atual = S.meds.find(x => x.id === m.id) || m;
+    const em = $("#f-em").value, esc2 = loteEscolhido(atual);
+    if (!em || em > hoje) return setErr("Informe quando o frasco foi aberto.");
+    if (esc2.erro) return setErr(esc2.erro);
+    const t = EST.trocarFrasco(atual, esc2.indice, em);
+    guardado(() => {
+      const b = writeBatch(db);
+      b.update(doc(db, "meds", m.id), Object.assign(t.dados, { frTroca: Date.now(), stockAt: serverTimestamp(), stockBy: S.uid }));
+      anotarTroca(b, atual, t.sobra);
+      return b.commit();
+    }, "Troca registrada");
+  };
+}
+/** Linha do frasco em uso no cartão do remédio. */
+function linhaFrasco(m) {
+  if (!m.stockOn || !m.frOn || m.active === false) return "";
+  const hoje = dayStr(new Date()), ate = EST.descarteFrasco(m);
+  const txt = !m.frEm ? "Nenhum frasco em uso anotado." : "Frasco em uso: cerca de " + fmtNum(Math.max(0, m.frQty || 0), 0) + " UI · " + (hoje > ate ? '<b style="color:var(--bad)">prazo vencido</b>' : "usar até " + diaCurto(ate));
+  return '<div class="frasco"><span class="small">' + txt + '</span><button type="button" class="btn sm" data-act="fr-troca" data-id="' + esc(m.id) + '">Troquei o frasco</button></div>';
+}
+/** Aviso na tela Hoje: frasco vencido, no fim ou sem anotação. */
+function avisoFrascos() {
+  const ctx = ctxEst();
+  const lista = S.meds.map(m => ({ m, a: EST.alertasFrasco(m, ctx).filter(a => a.tipo !== "sobra") })).filter(x => x.a.length);
+  if (!lista.length) return "";
+  return '<section class="alert insulina" aria-label="Atenção com a insulina"><h2>Atenção com a insulina</h2>' + lista.map(({ m, a }) =>
+    '<div class="it"><div class="nm"><b>' + esc(m.name) + "</b>" + a.map(x => "<span>" + esc(x.texto) + "</span>").join(" ") + "</div>" +
+    (a.some(x => x.tipo !== "vencido") ? '<button class="btn sm" data-act="fr-troca" data-id="' + esc(m.id) + '">Troquei o frasco</button>' : '<button class="btn sm" data-act="est-ver">Abrir o estoque</button>') + "</div>").join("") + "</section>";
 }
 
 function sheetMedicao() {
+  const mat = EST.materialPadrao(S.supplies, "glicemia", true);
   openSheet('<h2>Nova medição</h2><div class="stamp">Será registrada em <b data-stamp></b> (hora deste aparelho)</div>' +
     '<p class="hint" style="margin-top:-6px">Preencha só o que foi medido.</p>' +
     '<div class="sect" style="border:0;padding:0"><b>Pressão arterial</b><div class="fields">' +
@@ -1202,9 +1526,11 @@ function sheetMedicao() {
     '<label class="fld">Pulso<span class="u">opcional, bpm</span><input class="big" id="f-pul" type="number" inputmode="numeric" min="30" max="220"></label></div></div>' +
     '<div class="sect"><b>Glicemia</b><label class="fld">Valor<span class="u">mg/dL</span><input class="big" id="f-glic" type="number" inputmode="numeric" min="20" max="600"></label>' +
     '<div class="fld" role="group" aria-label="Momento">Momento da medição<div class="opts">' + Object.keys(MOMENTOS).map(k => '<label><input type="radio" name="f-mom" value="' + k + '"><span>' + MOMENTOS[k] + "</span></label>").join("") + "</div></div></div>" +
+    (mat.length ? '<div class="sect" id="w-mat" hidden><b>Material usado <span class="muted small">sai do estoque</span></b>' + linhasMaterial(mat) + '<p class="hint">Mude só se usou mais ou menos que isso.</p></div>' : "") +
     '<label class="fld">Observação (opcional)<input id="f-note" type="text" maxlength="140" placeholder="Ex.: sentada, tontura"></label>' +
     '<p class="err" id="f-err" role="alert"></p><p class="hint">Depois de salvo, só o administrador consegue corrigir.</p>' +
     '<div class="btns"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="save">Salvar</button></div>');
+  $("#panel").oninput = () => { const w = $("#w-mat"); if (w) w.hidden = isNaN(numVal("f-glic")); };
   $("#save").onclick = () => {
     const s = numVal("f-sys"), d = numVal("f-dia"), pl = numVal("f-pul"), gl = numVal("f-glic");
     const temPA = !isNaN(s) || !isNaN(d), temGl = !isNaN(gl);
@@ -1224,7 +1550,8 @@ function sheetMedicao() {
       data.glic = Math.round(gl); data.momento = m;
     }
     const nota = $("#f-note").value.trim(); if (nota) data.note = nota;
-    guardado(() => addDoc(collection(db, "entries"), data), "Medição registrada");
+    const usados = temGl ? materialEscolhido(mat) : [];
+    guardado(() => registrarMedicao(data, usados), "Medição registrada" + (usados.length ? " · material descontado" : ""));
   };
 }
 
@@ -1238,6 +1565,20 @@ function sheetInsulina(med, sched) {
   const sug = sugestaoLocal(med.id);
   const ultLocal = S.entries.find(e => e.type === "dose" && e.kind === "insulina" && e.site);
   const gl = S.entries.find(e => e.type === "medicao" && e.glic != null && Date.now() - e.ms < 3 * 60 * MIN);
+  const frasco = !!(med.stockOn && med.frOn);
+  const anterior = EST.aplicacaoDeHoje(entradas(), med.id, Date.now());
+  const mat = EST.materialPadrao(S.supplies, "agulha", !anterior);
+  const alertas = frasco ? EST.alertasFrasco(med, ctxEst()).filter(a => a.tipo !== "sobra" && a.tipo !== "vencido") : [];
+  const blocoFrasco = !frasco ? "" : '<div class="sect"><b>Frasco</b>' +
+    (med.frEm ? '<p class="small muted" style="margin:0">Em uso: cerca de ' + fmtNum(Math.max(0, med.frQty || 0), 0) + " UI · aberto em " + diaCurto(med.frEm) + " · usar até " + diaCurto(EST.descarteFrasco(med)) + "</p>" : "") +
+    alertas.map(a => '<div class="notice ' + (a.nivel === "bad" ? "bad" : "atencao") + '">' + esc(a.texto) + "</div>").join("") +
+    '<div class="notice bad" id="av-dose" hidden></div>' +
+    '<label class="marcar"><input type="checkbox" id="f-troquei"><span>Troquei o frasco antes desta aplicação</span></label>' +
+    '<label class="fld" id="w-lote" hidden>De onde saiu o novo<select id="f-lote">' + opcoesLote(med) + "</select></label></div>";
+  const blocoSai = !frasco && !mat.length ? "" : '<div class="sect"><b>Também sai do estoque</b>' +
+    (frasco ? linhaPasso("teste", "Teste da caneta", "UI descartadas antes de aplicar", Number(med.frTeste) || 0) : "") + linhasMaterial(mat) +
+    (mat.length ? '<p class="hint">' + (anterior ? "Mesma agulha da aplicação das " + hm(new Date(anterior.ms)) + ". Se trocou, marque 1." : "Primeira aplicação de hoje desta insulina: agulha nova.") + "</p>" : "") +
+    (frasco ? '<div class="stamp" id="tot"></div>' : "") + "</div>";
   openSheet("<h2>Aplicar insulina</h2>" +
     '<p class="muted" style="margin:0">' + esc(med.name) + (med.mode === "glicemia" ? " · dose conforme a glicemia" : " · prescrita: " + esc(fmtNum(med.units)) + " UI" + (sched ? " · marcada para " + esc(sched.split("T")[1]) : "")) + "</p>" +
     '<div class="stamp">Será registrada em <b data-stamp></b> (hora deste aparelho)</div>' +
@@ -1246,9 +1587,23 @@ function sheetInsulina(med, sched) {
     '<div class="fld" role="group" aria-label="Local">Local da aplicação<div class="opts">' + RODIZIO.map(k => '<label><input type="radio" name="f-loc" value="' + k + '"' + (k === sug ? " checked" : "") + "><span>" + LOCAIS[k] + "</span></label>").join("") + "</div>" +
     '<span class="u">' + (ultLocal ? "Última vez: " + esc(LOCAIS[ultLocal.site]) + ", " + esc(dmHm(new Date(ultLocal.ms))) + ". Sugerido: " + esc(LOCAIS[sug]) + "." : "Sem aplicação anterior registrada.") + "</span></div>" +
     '<label class="fld">Glicemia antes (opcional)<span class="u">mg/dL' + (gl ? " · da medição das " + hm(new Date(gl.ms)) : "") + '</span><input id="f-gb" type="number" inputmode="numeric" min="20" max="600" value="' + (gl ? gl.glic : "") + '"></label>' +
+    blocoFrasco + blocoSai +
     '<label class="fld">Observação (opcional)<input id="f-note" type="text" maxlength="140"></label>' +
     '<p class="err" id="f-err" role="alert"></p><p class="hint">Depois de salvo, só o administrador consegue corrigir.</p>' +
     '<div class="btns"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="save">Confirmar aplicação</button></div>');
+  const atualizar = () => {
+    const el = $("#save"); if (!el || !$("#f-un")) return;
+    const un = numVal("f-un");
+    el.textContent = un > 0 ? "Confirmar " + fmtNum(un) + " UI" : "Confirmar aplicação";
+    if (!frasco) return;
+    const troquei = $("#f-troquei").checked, teste = lerPasso("teste");
+    $("#w-lote").hidden = !troquei;
+    $("#tot").textContent = un > 0 ? "Sai do frasco: " + fmtNum(un) + " + " + fmtNum(teste) + " do teste = " + fmtNum(un + teste) + " UI" : "Informe a dose.";
+    const falta = !troquei && !!med.frEm && un > 0 && un + teste > Math.max(0, med.frQty || 0);
+    $("#av-dose").hidden = !falta;
+    if (falta) $("#av-dose").textContent = "Pela conta, o frasco em uso não tem o suficiente para esta aplicação. Se trocou o frasco, marque abaixo.";
+  };
+  $("#panel").oninput = $("#panel").onchange = atualizar; atualizar();
   $("#save").onclick = () => {
     const un = numVal("f-un"), gb = numVal("f-gb"), loc = radio("f-loc");
     if (!(un >= 0.5 && un <= 300)) return setErr("Informe a dose em unidades (entre 0,5 e 300).");
@@ -1256,7 +1611,18 @@ function sheetInsulina(med, sched) {
     const extra = { units: un, site: loc, doseText: fmtNum(un) + " UI" };
     if (!isNaN(gb)) { if (!(gb >= 20 && gb <= 600)) return setErr("Confira a glicemia anterior."); extra.glicBefore = Math.round(gb); }
     const nota = $("#f-note").value.trim(); if (nota) extra.note = nota;
-    guardado(() => registrarDose(med, sched, extra), "Aplicação registrada" + restamApos(med, extra));
+    const atual = S.meds.find(x => x.id === med.id) || med;
+    const opts = { mat: materialEscolhido(mat) };
+    if (frasco && atual.frOn) {
+      opts.teste = lerPasso("teste");
+      if ($("#f-troquei").checked) {
+        const e = loteEscolhido(atual);
+        if (e.erro) return setErr(e.erro);
+        opts.troca = { indice: e.indice };
+      }
+    }
+    const resto = restamApos(atual, extra, opts);
+    guardado(() => registrarDose(atual, sched, extra, opts), "Aplicação registrada" + resto);
   };
 }
 
@@ -1345,7 +1711,25 @@ function sheetMed(m) {
 }
 
 function paraInputLocal(ms) { const d = new Date(ms); return dayStr(d) + "T" + hm(d); }
+/** Devolve (positivo) ou tira (negativo) unidades do remédio que a dose descontou. Frasco já trocado não recebe de volta. */
+function ajustarRemedio(b, e, volta) {
+  const m = S.meds.find(x => x.id === e.medId);
+  if (!m || !volta || !podeVoltar(m, e)) return false;
+  const campo = e.frId != null ? "frQty" : "stockQty";
+  b.update(doc(db, "meds", m.id), { [campo]: increment(volta), stockAt: serverTimestamp(), stockBy: S.uid });
+  return true;
+}
+const podeVoltar = (m, e) => (e.frId != null ? !!m.frOn && e.frId === (m.frTroca || 0) : !m.frOn && !!m.stockOn);
+const materialQueExiste = e => (e.mat || []).filter(x => S.supplies.some(s => s.id === x.id));
+/** O que o registro descontou e ainda pode voltar ao estoque, em texto. */
+function oQueVolta(e) {
+  const out = materialQueExiste(e).map(x => fmtNum(x.qty) + " × " + x.nome);
+  const m = S.meds.find(x => x.id === e.medId);
+  if (m && e.baixa > 0 && podeVoltar(m, e)) out.push(e.frId != null ? fmtNum(e.baixa) + " UI no frasco em uso" : fmtNum(e.baixa) + " × " + m.name);
+  return out;
+}
 function sheetEditarRegistro(e) {
+  const volta = oQueVolta(e);
   let campos = "";
   if (e.type === "medicao") {
     campos = '<div class="fields"><label class="fld">Máxima<input class="big" id="f-sys" type="number" inputmode="numeric" value="' + esc(e.sys) + '"></label><label class="fld">Mínima<input class="big" id="f-dia" type="number" inputmode="numeric" value="' + esc(e.dia) + '"></label><label class="fld">Pulso<input class="big" id="f-pul" type="number" inputmode="numeric" value="' + esc(e.pulse) + '"></label></div>' +
@@ -1363,6 +1747,7 @@ function sheetEditarRegistro(e) {
     '<label class="fld">Observação<input id="f-note" type="text" maxlength="140" value="' + esc(e.note) + '"></label>' +
     '<p class="err" id="f-err" role="alert"></p>' +
     '<div class="btns"><button class="btn" data-close>Cancelar</button><button class="btn primary" id="save">Salvar</button></div>' +
+    (volta.length ? '<label class="marcar"><input type="checkbox" id="f-dev" checked><span>Ao apagar, devolver ao estoque: ' + esc(volta.join(", ")) + "</span></label>" : "") +
     '<button class="btn danger" id="del">Apagar registro</button>');
   const ref = doc(db, "entries", e.id);
   $("#save").onclick = () => {
@@ -1381,11 +1766,27 @@ function sheetEditarRegistro(e) {
       data.units = un; data.doseText = fmtNum(un) + " UI"; data.site = radio("f-loc") || e.site || null;
       data.glicBefore = isNaN(gb) ? null : Math.round(gb);
     }
-    guardado(() => updateDoc(ref, data), "Registro corrigido");
+    // mudou a dose: o estoque do remédio acompanha a diferença
+    const dif = e.kind === "insulina" && e.baixa != null && data.units != null ? data.units - Number(e.units) : 0;
+    guardado(() => {
+      if (!dif) return updateDoc(ref, data);
+      const b = writeBatch(db);
+      if (ajustarRemedio(b, e, -dif)) data.baixa = Math.max(0, e.baixa + dif);
+      b.update(ref, data);
+      return b.commit();
+    }, "Registro corrigido");
   };
   $("#del").onclick = function () {
     if (!this.dataset.ask) { this.dataset.ask = "1"; this.textContent = "Toque de novo para apagar de vez"; return; }
-    guardado(() => deleteDoc(ref), "Registro apagado");
+    const devolver = !!($("#f-dev") && $("#f-dev").checked);
+    guardado(() => {
+      if (!devolver) return deleteDoc(ref);
+      const b = writeBatch(db);
+      b.delete(ref);
+      materialQueExiste(e).forEach(x => b.update(doc(db, "supplies", x.id), { stockQty: increment(x.qty), stockAt: serverTimestamp(), stockBy: S.uid }));
+      ajustarRemedio(b, e, Number(e.baixa) || 0);
+      return b.commit();
+    }, "Registro apagado" + (devolver ? " · estoque ajustado" : ""));
   };
 }
 
@@ -1626,6 +2027,13 @@ document.addEventListener("click", ev => {
     if (perto) selecionarPonto(graf.dataset.g, perto.id);
     return;
   }
+  const passo = ev.target.closest("[data-step]");
+  if (passo) {
+    const o = passo.parentElement.querySelector("output");
+    o.textContent = Math.max(0, Math.min(50, Number(o.textContent) + Number(passo.dataset.step)));
+    $("#panel").dispatchEvent(new Event("input"));
+    return;
+  }
   const a = ev.target.closest("[data-act]");
   if (!a) return;
   const act = a.dataset.act;
@@ -1655,6 +2063,7 @@ document.addEventListener("click", ev => {
   else if (act === "est-controlar") { const m = S.meds.find(x => x.id === a.dataset.id); if (m) sheetControleMed(m); }
   else if (act === "est-novo") sheetItem(null, a.dataset.preset || "");
   else if (act === "est-ler") sheetLeitor();
+  else if (act === "fr-troca") { const m = S.meds.find(x => x.id === a.dataset.id); if (m && m.frOn) sheetTroca(m); }
   else if (act === "edit-med") { const m = S.meds.find(x => x.id === a.dataset.id); if (m) sheetMed(m); }
   else if (act === "dose-livre") { const m = S.meds.find(x => x.id === a.dataset.id); if (m) sheetInsulina(m, null); }
   else if (act === "dose-ins") {

@@ -131,11 +131,11 @@ Para trazer medições antigas de uma planilha: **seu nome no topo** > Ajustes >
 
 Aba **Estoque**. Mostra quanto ainda tem em casa, para quantos dias dá e quando é hora de comprar.
 
-- **Remédios:** em "Sem controle de estoque", toque em **Controlar** e informe quanto tem em casa. A partir daí, **cada dose registrada desconta sozinha** (1 comprimido por dose, ou o valor que você informar, como 0,5; na insulina, as unidades aplicadas). Se duas pessoas registrarem a mesma dose ao mesmo tempo, só uma desconta.
-- **Fraldas e outros itens** (tiras de glicemia, agulhas…): **Adicionar fraldas** ou **Outro item**. Use **Usei 1** a cada troca, **Chegou mais** quando comprar (pode informar em pacotes) e **Contei** para corrigir a quantidade depois de conferir a prateleira.
+- **Remédios:** em "Sem controle de estoque", toque em **Controlar** e informe quanto tem em casa. A partir daí, **cada dose registrada desconta sozinha** (1 comprimido por dose, ou o valor que você informar, como 0,5; a insulina é controlada por frasco, veja a versão 6). Se duas pessoas registrarem a mesma dose ao mesmo tempo, só uma desconta.
+- **Fraldas e outros itens** (lencinhos, luvas…): **Adicionar fraldas** ou **Outro item**. Use **Usei 1** a cada troca, **Chegou mais** quando comprar (pode informar em pacotes) e **Contei** para corrigir a quantidade depois de conferir a prateleira.
 - **Quando comprar:** o app divide o que tem pelo uso diário. Para remédio, o uso vem dos horários cadastrados (na insulina "conforme a glicemia", da média dos últimos 14 dias). Para fraldas, vem do que foi anotado nos últimos 14 dias, ou do "uso por dia" que você informar. O aviso **Hora de comprar** aparece na tela Hoje e um número na aba Estoque quando faltarem poucos dias (padrão: 7; dá para mudar em **Configurar**). Remédio com data final que já está coberto pelo estoque não gera aviso.
 - **Contagem:** como o desconto é calculado, vale **Contei** de vez em quando. Se a conta ficar negativa, o app avisa que faltou registrar uma compra.
-- Qualquer cuidador mexe no estoque. Só o administrador apaga itens e corrige ou apaga as movimentações. Se o administrador corrigir ou apagar uma dose já registrada, o estoque não é ajustado: use **Contei**.
+- Qualquer cuidador mexe no estoque. Só o administrador apaga itens e corrige ou apaga as movimentações. Ao apagar um registro, o administrador pode devolver ao estoque o que ele descontou (registros feitos antes da versão 6 não guardam essa informação: use **Contei**).
 - Este recurso exige as regras do Firestore atualizadas (`meds`, `supplies` e `stockLog` no `firestore.rules`). Não há aviso por notificação de celular: o aviso de compra aparece dentro do app.
 
 ## Doses, histórico e relatório (versão 4)
@@ -152,6 +152,26 @@ Aba **Estoque**. Mostra quanto ainda tem em casa, para quantos dias dá e quando
 - O código de barras não traz o nome do produto: a ligação é feita uma vez por vocês. Remédio novo precisa ser cadastrado antes, na aba Remédios.
 - A câmera precisa de permissão. Se não abrir, use **Ler de uma foto** ou digite os números.
 - Exige a regra `barcodes` do `firestore.rules` publicada. Sem ela, o botão não aparece.
+
+## Frascos de insulina e material automático (versão 6)
+
+**Antes de usar:** publique as regras atualizadas do `firestore.rules` (a parte `meds` mudou). Sem elas, os cuidadores não conseguem registrar a dose de uma insulina organizada por frascos.
+
+### Começo (uma vez só)
+
+1. Aba **Estoque**: em cada insulina, toque em **Controlar** (ou **Configurar**) para **Organizar por frascos**. Informe as UI de cada frasco, as unidades do teste da caneta (padrão 3), os **dias de uso depois de aberto** conforme a bula ou o farmacêutico, o frasco que está na caneta (data de abertura e quanto resta) e os fechados com a validade.
+2. Em **Material que sai sozinho**, cadastre **tiras**, **lancetas** e **agulhas** com a quantidade que há em casa. Se algum já estava cadastrado, abra **Configurar** e escolha **Descontar sozinho**.
+
+### No dia a dia
+
+- **Aplicou insulina:** saem do frasco a dose e o teste da caneta. A agulha sai só na **primeira aplicação do dia de cada insulina**; se trocaram a agulha, marque 1. Histórico e relatório mostram apenas a dose aplicada.
+- **Mediu a glicose:** saem 1 tira e 1 lanceta. Dá para mudar a quantidade na própria tela, se usaram mais.
+- **Trocou o frasco:** toque em **Troquei o frasco** (ou marque a opção na tela da aplicação). O app dá baixa na sobra do anterior, pega por padrão o que vence primeiro e calcula até quando usar.
+- **Chegaram frascos:** informe a quantidade e a validade (mês e ano; o dia só se vier na embalagem).
+- **Ajustar:** corrige o que resta na caneta e os frascos fechados. Zere a quantidade para tirar um lote vencido ou descartado.
+- **Avisos:** a tela Hoje avisa quando o frasco em uso passa do prazo, está no fim ou há frasco fechado vencido. O estoque também avisa se algum vai vencer antes de ser usado. Os avisos não impedem o registro da dose.
+- A quantidade no frasco é uma **conta**, não uma medida: confira de vez em quando na escala da caneta.
+- Fraldas e outros itens continuam sendo anotados à mão.
 
 ## 11. Pontos de atenção
 
